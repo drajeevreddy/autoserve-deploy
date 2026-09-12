@@ -60,8 +60,13 @@ Edit `.env.local` with your Supabase credentials:
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key-here
 NEXT_PUBLIC_APP_URL=http://localhost:3000
+CRON_SECRET=generate-a-32-character-random-value
 ```
+
+`SUPABASE_SERVICE_ROLE_KEY` and `CRON_SECRET` are server-only. The cron routes
+fail closed with a 401 when `CRON_SECRET` is unset.
 
 ### Run Migrations
 
