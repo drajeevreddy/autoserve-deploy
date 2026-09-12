@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:rls": "bash tests/rls/run.sh",
+    "test:rls:up": "bash tests/rls/up.sh",
+    "test:rls:down": "bash tests/rls/down.sh"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",
