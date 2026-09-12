@@ -1,0 +1,69 @@
+# CI: lint, type-check, build and the multi-tenant RLS acceptance suite.
+#
+# Runs on every pull request and on pushes to main. It never touches the live
+# Supabase project or Vercel; the only network use is npm, the GitHub runner's
+# Docker daemon (for the throwaway RLS Postgres container) and apt.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Cancel superseded runs on the same branch/PR so the queue stays short.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, type-check, build, RLS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        # package-lock.json is committed, so npm ci gives a reproducible install.
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check
+        # There is no `typecheck` npm script; tsc is the source of truth.
+        run: npx tsc --noEmit
+
+      - name: Build
+        # `next build` inlines the NEXT_PUBLIC_* values and needs every server
+        # secret to be defined, but it makes no network calls with them and does
+        # not validate them. Placeholders keep CI free of any real secret; the
+        # canonical list lives in .env.example.
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder-anon-key
+          SUPABASE_SERVICE_ROLE_KEY: placeholder-service-role-key
+          NEXT_PUBLIC_APP_URL: https://placeholder.vercel.app
+          CRON_SECRET: placeholder-cron-secret
+        run: npm run build
+
+      - name: Install PostgreSQL client
+        # tests/rls/run.sh fails fast if `psql` is missing. The GitHub runner
+        # already provides the Docker daemon the suite uses for its throwaway
+        # postgres:17-alpine container.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: RLS acceptance suite
+        # Starts a throwaway postgres:17-alpine container, applies
+        # supabase/migrations to a fresh database, seeds two tenants, runs the
+        # assertions, and removes the container. Fails the build if any
+        # assertion or migration fails. Needs docker + psql on PATH.
+        run: npm run test:rls
