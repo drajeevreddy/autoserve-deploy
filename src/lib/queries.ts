@@ -1,6 +1,8 @@
 "use server";
 
-import { createAdminClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/supabase/server";
+import { requireStaff, requireClinicAdmin, requireCaller } from "@/lib/auth";
+import { runScheduledReminders } from "@/lib/reminders";
 
 // ─── Helper ─────────────────────────────────────────────────
 async function safeQuery<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -12,16 +14,30 @@ async function safeQuery<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-function getDb() {
-  return createAdminClient();
+// Session-scoped Supabase client. Every query made through it is filtered by
+// RLS (migration 00016), which enforces clinic isolation at the database level.
+async function getDb() {
+  return createClient();
 }
 
 async function logActivity(action: string, userId?: string) {
   try {
+    let actor = userId;
+    if (!actor) {
+      try {
+        const supabase = await createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        actor = user?.id;
+      } catch {
+        actor = undefined;
+      }
+    }
     // activity_logs has no user_name column and requires resource_type.
-    await getDb().from("activity_logs").insert([{
+    await (await getDb()).from("activity_logs").insert([{
       action,
-      user_id: userId || null,
+      user_id: actor || null,
       resource_type: "activity",
       created_at: new Date().toISOString(),
     }]);
@@ -77,16 +93,20 @@ function deriveEndTime(appointmentTime?: string | null): string {
 
 // ─── Patients ───────────────────────────────────────────────
 export async function getProfileByUserId(userId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb().from("profiles").select("full_name, role").eq("id", userId).single();
+    const { data, error } = await (await getDb()).from("profiles").select("full_name, role").eq("id", userId).single();
     if (error) return null;
     return data;
   }, null);
 }
 
 export async function getPatients() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patients")
       .select("*")
       .order("created_at", { ascending: false });
@@ -96,8 +116,10 @@ export async function getPatients() {
 }
 
 export async function getPatientById(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patients")
       .select("*")
       .eq("id", id)
@@ -108,8 +130,10 @@ export async function getPatientById(id: string) {
 }
 
 export async function createPatient(formData: Record<string, any>) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patients")
       .insert([formData])
       .select()
@@ -121,8 +145,10 @@ export async function createPatient(formData: Record<string, any>) {
 }
 
 export async function updatePatient(id: string, formData: Record<string, any>) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patients")
       .update(formData)
       .eq("id", id)
@@ -136,8 +162,10 @@ export async function updatePatient(id: string, formData: Record<string, any>) {
 
 // ─── Appointments ───────────────────────────────────────────
 export async function getAppointments(date?: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    let query = getDb()
+    let query = (await getDb())
       .from("appointments")
       .select("*, patients(first_name, last_name)")
       .order("appointment_date", { ascending: true });
@@ -149,13 +177,15 @@ export async function getAppointments(date?: string) {
 }
 
 export async function getAppointmentsByMonth(year: number, month: number) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
     const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
     // Build the last day of the month in LOCAL time — toISOString() here would
     // shift the last day back by one for timezones ahead of UTC (e.g. India).
     const lastDay = new Date(year, month, 0).getDate();
     const endDate = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("appointments")
       .select("appointment_date, status")
       .gte("appointment_date", startDate)
@@ -172,6 +202,8 @@ export async function createAppointment(formData: {
   doctor_name: string;
   type: string;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
     const appointment_time = formData.appointment_time || "09:00";
 
@@ -179,14 +211,14 @@ export async function createAppointment(formData: {
     const nameParts = formData.patient_name.trim().split(" ");
     const firstName = nameParts[0] || "";
     const lastName = nameParts.slice(1).join(" ") || firstName;
-    const { data: patient } = await getDb()
+    const { data: patient } = await (await getDb())
       .from("patients")
       .select("id")
       .or(`first_name.ilike.${firstName},last_name.ilike.${lastName}`)
       .limit(1)
       .maybeSingle();
 
-    const { data, error } = await getDb().from("appointments").insert([
+    const { data, error } = await (await getDb()).from("appointments").insert([
       {
         patient_name: formData.patient_name,
         patient_id: patient?.id || null,
@@ -207,8 +239,10 @@ export async function createAppointment(formData: {
 }
 
 export async function getAppointmentStats() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const today = localDateKey();
     const [total, todayCount, cancelled, rescheduled, completed] = await Promise.all([
       db.from("appointments").select("id", { count: "exact", head: true }),
@@ -228,9 +262,11 @@ export async function getAppointmentStats() {
 }
 
 export async function cancelAppointment(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data: apt } = await getDb().from("appointments").select("patient_name").eq("id", id).single();
-    const { error } = await getDb()
+    const { data: apt } = await (await getDb()).from("appointments").select("patient_name").eq("id", id).single();
+    const { error } = await (await getDb())
       .from("appointments")
       .update({ status: "cancelled" })
       .eq("id", id);
@@ -241,9 +277,11 @@ export async function cancelAppointment(id: string) {
 }
 
 export async function rescheduleAppointment(id: string, appointment_date: string, appointment_time: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data: apt } = await getDb().from("appointments").select("patient_name").eq("id", id).single();
-    const { error } = await getDb()
+    const { data: apt } = await (await getDb()).from("appointments").select("patient_name").eq("id", id).single();
+    const { error } = await (await getDb())
       .from("appointments")
       .update({
         appointment_date,
@@ -261,8 +299,10 @@ export async function rescheduleAppointment(id: string, appointment_date: string
 
 // ─── Doctors ────────────────────────────────────────────────
 export async function getDoctors() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("doctors")
       .select("*")
       .order("name", { ascending: true });
@@ -272,8 +312,10 @@ export async function getDoctors() {
 }
 
 export async function addDoctor(name: string, specialization: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("doctors")
       .insert([{ name, specialization, status: "active" }])
       .select()
@@ -285,8 +327,10 @@ export async function addDoctor(name: string, specialization: string) {
 }
 
 export async function removeDoctor(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return writeQuery(async () => {
-    const { error } = await getDb()
+    const { error } = await (await getDb())
       .from("doctors")
       .update({ status: "inactive" })
       .eq("id", id);
@@ -297,8 +341,10 @@ export async function removeDoctor(id: string) {
 
 // ─── Lab Tests (Catalog) ───────────────────────────────────
 export async function getLabTests() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("lab_tests")
       .select("*")
       .eq("is_active", true)
@@ -315,8 +361,10 @@ export async function addLabTest(formData: {
   price?: number;
   instructions?: string;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("lab_tests")
       .insert([{ ...formData, is_active: true }])
       .select()
@@ -328,8 +376,10 @@ export async function addLabTest(formData: {
 }
 
 export async function removeLabTest(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return writeQuery(async () => {
-    const { error } = await getDb()
+    const { error } = await (await getDb())
       .from("lab_tests")
       .update({ is_active: false })
       .eq("id", id);
@@ -344,8 +394,10 @@ export async function updateLabOrderResult(id: string, resultData: {
   unit?: string;
   is_abnormal?: boolean;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("lab_orders")
       .update({
         result: resultData.result,
@@ -365,8 +417,10 @@ export async function updateLabOrderResult(id: string, resultData: {
 
 // ─── Lab Orders ─────────────────────────────────────────────
 export async function getLabOrders() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("lab_orders")
       .select("*, patients(first_name, last_name)")
       .order("created_at", { ascending: false });
@@ -381,19 +435,21 @@ export async function createLabOrder(formData: {
   priority: string;
   doctor_name?: string;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
     // Look up patient_id from name
     const nameParts = formData.patient_name.trim().split(" ");
     const firstName = nameParts[0] || "";
     const lastName = nameParts.slice(1).join(" ") || firstName;
-    const { data: patient } = await getDb()
+    const { data: patient } = await (await getDb())
       .from("patients")
       .select("id")
       .or(`first_name.ilike.${firstName},last_name.ilike.${lastName}`)
       .limit(1)
       .maybeSingle();
 
-    const { data, error } = await getDb().from("lab_orders").insert([
+    const { data, error } = await (await getDb()).from("lab_orders").insert([
       {
         patient_name: formData.patient_name,
         patient_id: patient?.id || null,
@@ -411,8 +467,10 @@ export async function createLabOrder(formData: {
 
 // ─── Prescriptions ──────────────────────────────────────────
 export async function getPrescriptions() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("prescriptions")
       .select("*, patients(first_name, last_name, date_of_birth, gender), prescription_items(*)")
       .order("created_at", { ascending: false });
@@ -426,8 +484,10 @@ export async function createPrescription(formData: {
   diagnosis?: string;
   medicines: { name: string; dosage: string; frequency: string; duration: string; instructions: string }[];
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
 
     // Look up patient_id from name
     const nameParts = formData.patient_name.trim().split(" ");
@@ -475,8 +535,10 @@ export async function createPrescription(formData: {
 
 // ─── Invoices ───────────────────────────────────────────────
 export async function getInvoices() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("invoices")
       .select("*, patients(first_name, last_name)")
       .order("created_at", { ascending: false });
@@ -490,9 +552,11 @@ export async function createInvoice(formData: {
   amount: number;
   description?: string;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
     const invNum = `INV-${new Date().getFullYear().toString().slice(-2)}${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(Math.floor(Math.random() * 9999) + 1).padStart(4, "0")}`;
-    const { data, error } = await getDb().from("invoices").insert([
+    const { data, error } = await (await getDb()).from("invoices").insert([
       {
         invoice_number: invNum,
         patient_name: formData.patient_name,
@@ -511,8 +575,10 @@ export async function createInvoice(formData: {
 
 // ─── Dashboard ──────────────────────────────────────────────
 export async function getDashboardMetrics() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const today = localDateKey();
 
     const [apptsToday, totalPatients, paidInvoices, followUpsDue] =
@@ -538,8 +604,10 @@ export async function getDashboardMetrics() {
 
 // ─── Check In / Queue ──────────────────────────────────────
 export async function checkInPatient(patientName: string, doctorName: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
 
     // Look up patient ID from name
     const nameParts = patientName.trim().split(/\s+/);
@@ -615,8 +683,10 @@ export async function checkInPatient(patientName: string, doctorName: string) {
 
 // ─── Queue ──────────────────────────────────────────────────
 export async function getQueue() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("queue")
       .select("*, patients(first_name, last_name)")
       .order("token_number", { ascending: true })
@@ -628,8 +698,10 @@ export async function getQueue() {
 
 // ─── Activity ───────────────────────────────────────────────
 export async function getRecentActivity() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("activity_logs")
       .select("*")
       .order("created_at", { ascending: false })
@@ -641,8 +713,10 @@ export async function getRecentActivity() {
 
 // ─── Consultation History ───────────────────────────────────
 export async function getAllConsultationHistory() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("soap_notes")
       .select("*, patients(first_name, last_name)")
       .order("created_at", { ascending: false })
@@ -654,8 +728,10 @@ export async function getAllConsultationHistory() {
 
 // ─── Appointment Reminders ──────────────────────────────────
 export async function sendAppointmentReminder(appointmentId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data: apt } = await getDb()
+    const { data: apt } = await (await getDb())
       .from("appointments")
       .select("patient_name, appointment_date, appointment_time, doctor_name")
       .eq("id", appointmentId)
@@ -668,8 +744,10 @@ export async function sendAppointmentReminder(appointmentId: string) {
 }
 
 export async function getReminderHistory() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("activity_logs")
       .select("*")
       .ilike("action", "Reminder sent%")
@@ -689,8 +767,10 @@ export async function saveSOAPNotes(formData: {
   plan?: string;
   vitals?: Record<string, any>;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const today = localDateKey();
 
     const { data, error } = await db
@@ -715,8 +795,10 @@ export async function saveSOAPNotes(formData: {
 }
 
 export async function getConsultationHistory(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("soap_notes")
       .select("*")
       .eq("patient_id", patientId)
@@ -728,8 +810,10 @@ export async function getConsultationHistory(patientId: string) {
 
 // ─── Patient Documents ─────────────────────────────────────
 export async function getPatientDocuments(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patient_documents")
       .select("*")
       .eq("patient_id", patientId)
@@ -741,8 +825,10 @@ export async function getPatientDocuments(patientId: string) {
 
 // ─── Patient Allergies ─────────────────────────────────────
 export async function getPatientAllergies(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patient_allergies")
       .select("*")
       .eq("patient_id", patientId);
@@ -753,8 +839,10 @@ export async function getPatientAllergies(patientId: string) {
 
 // ─── Notifications ────────────────────────────────────────
 export async function getNotifications() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const today = new Date().toISOString().split("T")[0];
 
     const [upcomingAppts, pendingLabs, allMeds] = await Promise.all([
@@ -778,8 +866,10 @@ export async function getNotifications() {
 
 // ─── Medicines / Pharmacy ───────────────────────────────────
 export async function getMedicines() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("medicines")
       .select("*")
       .order("name", { ascending: true });
@@ -800,8 +890,10 @@ export async function addMedicine(formData: {
   selling_price?: number;
   requires_prescription?: boolean;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("medicines")
       .insert([{ ...formData, is_active: true }])
       .select()
@@ -813,8 +905,10 @@ export async function addMedicine(formData: {
 }
 
 export async function updateMedicine(id: string, formData: Record<string, any>) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("medicines")
       .update(formData)
       .eq("id", id)
@@ -827,8 +921,10 @@ export async function updateMedicine(id: string, formData: Record<string, any>) 
 }
 
 export async function deleteMedicine(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { error } = await getDb()
+    const { error } = await (await getDb())
       .from("medicines")
       .update({ is_active: false })
       .eq("id", id);
@@ -840,8 +936,10 @@ export async function deleteMedicine(id: string) {
 
 // ─── Stock Movements ──────────────────────────────────────
 export async function adjustStock(medicineId: string, change: number, reason: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     // Get current stock
     const { data: med } = await db.from("medicines").select("id, name, stock_quantity").eq("id", medicineId).single();
     if (!med) throw new Error("Medicine not found");
@@ -853,8 +951,10 @@ export async function adjustStock(medicineId: string, change: number, reason: st
 }
 
 export async function getStockMovements(medicineId?: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    let query = getDb().from("activity_logs").select("*").ilike("action", "Stock adjusted%").order("created_at", { ascending: false }).limit(20);
+    let query = (await getDb()).from("activity_logs").select("*").ilike("action", "Stock adjusted%").order("created_at", { ascending: false }).limit(20);
     const { data, error } = await query;
     if (error) throw error;
     return (data || []).filter((row: any) =>
@@ -865,8 +965,10 @@ export async function getStockMovements(medicineId?: string) {
 
 // ─── Patient Timeline ──────────────────────────────────────
 export async function getPatientTimeline(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     // Get patient name for denormalized queries as fallback
     const { data: patient } = await db.from("patients").select("first_name, last_name").eq("id", patientId).single();
     const patientName = patient ? `${patient.first_name} ${patient.last_name}` : "";
@@ -938,8 +1040,10 @@ export async function getPatientTimeline(patientId: string) {
 
 // ─── Patient Portal ───────────────────────────────────────
 export async function getPatientByEmail(email: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patients")
       .select("*")
       .eq("email", email)
@@ -950,8 +1054,10 @@ export async function getPatientByEmail(email: string) {
 }
 
 export async function getPatientPortalData(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const { data: patient } = await db.from("patients").select("*").eq("id", patientId).single();
     if (!patient) return { patient: null, appointments: [], labOrders: [], prescriptions: [] };
 
@@ -979,9 +1085,11 @@ export async function getPatientPortalData(patientId: string) {
 
 // ─── Invoice Management ────────────────────────────────────
 export async function markInvoicePaid(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const { data: inv } = await getDb().from("invoices").select("patient_name, total").eq("id", id).single();
-    const { error } = await getDb()
+    const { data: inv } = await (await getDb()).from("invoices").select("patient_name, total").eq("id", id).single();
+    const { error } = await (await getDb())
       .from("invoices")
       .update({ status_text: "paid", status: "paid", paid_at: new Date().toISOString() })
       .eq("id", id);
@@ -992,8 +1100,10 @@ export async function markInvoicePaid(id: string) {
 }
 
 export async function getRevenueReport() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const now = new Date();
     const promises = [];
     // Get last 6 months data
@@ -1023,8 +1133,10 @@ export async function getRevenueReport() {
 }
 
 export async function getAllActivityLogs(limit = 50) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("activity_logs")
       .select("*")
       .order("created_at", { ascending: false })
@@ -1035,8 +1147,10 @@ export async function getAllActivityLogs(limit = 50) {
 }
 
 export async function getStockHistory() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("activity_logs")
       .select("*")
       .ilike("action", "Stock adjusted%")
@@ -1048,8 +1162,10 @@ export async function getStockHistory() {
 }
 
 export async function getMonthlyStats() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const now = new Date();
     const startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1).toISOString().split("T")[0];
     const [appointments, patients, labOrders, prescriptions] = await Promise.all([
@@ -1069,8 +1185,10 @@ export async function getMonthlyStats() {
 
 // ─── Queue Display Board ──────────────────────────────────
 export async function getQueueBoard() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const [queueData, doctorList] = await Promise.all([
       db.from("queue")
         .select("id, token, token_number, patient_name, doctor_name, status, created_at")
@@ -1101,8 +1219,10 @@ export async function getQueueBoard() {
 
 // ─── Doctor Availability / Schedule ────────────────────────
 export async function getDoctorAvailability() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const today = new Date().toISOString().split("T")[0];
     const dayOfWeek = new Date().getDay();
     const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -1128,8 +1248,10 @@ export async function getDoctorAvailability() {
 }
 
 export async function saveDoctorAvailability(doctorId: string, dayOfWeek: string, startTime: string, endTime: string, isAvailable: boolean) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     // Upsert: delete existing and insert
     await db.from("doctor_availability")
       .delete()
@@ -1153,12 +1275,26 @@ export async function saveDoctorAvailability(doctorId: string, dayOfWeek: string
 
 // ─── Portal Appointment Booking ───────────────────────────
 export async function bookAppointmentFromPortal(patientName: string, doctorName: string, appointmentDate: string, appointmentTime: string, type: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const time = appointmentTime || "09:00";
+    // Bind the booking to the caller's own patient record: the RLS insert
+    // policy only accepts an appointment whose patient_id belongs to the
+    // signed-in user's email.
+    const { data: self } = await db
+      .from("patients")
+      .select("id, clinic_id")
+      .eq("email", (await requireCaller()).email ?? "")
+      .maybeSingle();
+    if (!self) throw new Error("No patient record for this account");
+
     const { data, error } = await db.from("appointments").insert([
       {
         patient_name: patientName,
+        patient_id: self.id,
+        clinic_id: self.clinic_id,
         appointment_date: appointmentDate,
         appointment_time: time,
         start_time: time,
@@ -1177,8 +1313,10 @@ export async function bookAppointmentFromPortal(patientName: string, doctorName:
 
 // ─── Patient Documents (Portal) ───────────────────────────
 export async function getPortalDocuments(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patient_documents")
       .select("*")
       .eq("patient_id", patientId)
@@ -1199,8 +1337,10 @@ export async function uploadPatientDocument(formData: {
   storage_path: string;
   description?: string;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return writeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("patient_documents")
       .insert([{ ...formData, shared_with_patient: true }])
       .select()
@@ -1212,8 +1352,10 @@ export async function uploadPatientDocument(formData: {
 }
 
 export async function deletePatientDocument(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return writeQuery(async () => {
-    const { error } = await getDb()
+    const { error } = await (await getDb())
       .from("patient_documents")
       .delete()
       .eq("id", id);
@@ -1227,8 +1369,10 @@ export async function updateReminderServerAction(formData: {
   channel: "email" | "sms" | "both";
   message?: string;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const { data: apt } = await db
       .from("appointments")
       .select("patient_name, appointment_date, appointment_time, doctor_name")
@@ -1272,8 +1416,10 @@ export async function updateReminderServerAction(formData: {
 
 // ─── Patient Notification Preferences ─────────────────────
 export async function getPatientPrefs(email: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     // Get patient first, then check for preferences
     const { data: patient } = await db
       .from("patients")
@@ -1315,8 +1461,10 @@ export async function savePatientNotificationPrefs(formData: {
   reminder_hours_before: number;
   second_reminder_hours: number;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireCaller();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     // Upsert: check existing, then insert or update
     let existingPref = null as any;
     try {
@@ -1350,8 +1498,10 @@ export async function savePatientNotificationPrefs(formData: {
 
 // ─── Patient Invoices ──────────────────────────────────────
 export async function getPatientInvoices(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("invoices")
       .select("*")
       .eq("patient_id", patientId)
@@ -1363,8 +1513,10 @@ export async function getPatientInvoices(patientId: string) {
 
 // ─── Auto Reminder Configuration ─────────────────────────
 export async function getAutoReminderConfig() {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("auto_reminder_config")
       .select("*")
       .limit(1)
@@ -1399,8 +1551,10 @@ export async function saveAutoReminderConfig(formData: {
   window_start_hour: number;
   window_end_hour: number;
 }) {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     // Upsert: check if config exists
     const { data: existing } = await db.from("auto_reminder_config").select("id").limit(1).single();
 
@@ -1417,8 +1571,10 @@ export async function saveAutoReminderConfig(formData: {
 
 // ─── Queue Scheduled Reminders ────────────────────────────
 export async function queueRemindersForAppointment(appointmentId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return writeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const { data: apt } = await db
       .from("appointments")
       .select("id, patient_name, appointment_date, appointment_time")
@@ -1466,145 +1622,19 @@ export async function queueRemindersForAppointment(appointmentId: string) {
 
 // ─── Process Scheduled Reminders (called by cron) ────────
 export async function processScheduledReminders() {
-  return safeQuery(async () => {
-    const db = getDb();
-    const now = new Date();
-    const nowStr = now.toISOString();
-    const tomorrow = new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString().split("T")[0];
-    let sent = 0;
-    let errors = 0;
-    let queued = 0;
-
-    // Step 1: Queue reminders for upcoming appointments that don't have one yet
-    const config = await getAutoReminderConfig();
-    if (config.enabled) {
-      const today = now.toISOString().split("T")[0];
-      const { data: upcomingAppts } = await db
-        .from("appointments")
-        .select("id, patient_name, appointment_date, appointment_time")
-        .gte("appointment_date", today)
-        .lte("appointment_date", tomorrow)
-        .in("status", ["scheduled", "checked_in"])
-        .order("appointment_date", { ascending: true })
-        .limit(100);
-
-      const appts = upcomingAppts || [];
-      for (const apt of appts) {
-        try {
-          // Check if a scheduled_reminder already exists
-          const { data: existing } = await db
-            .from("scheduled_reminders")
-            .select("id, first_reminder_sent_at, second_reminder_sent_at")
-            .eq("appointment_id", apt.id)
-            .maybeSingle();
-
-          if (!existing) {
-            const apptDate = new Date(`${apt.appointment_date}T${apt.appointment_time || "09:00"}`);
-            const firstReminderAt = new Date(apptDate.getTime() - config.first_reminder_hours * 60 * 60 * 1000);
-            const secondReminderAt = config.second_reminder_hours > 0
-              ? new Date(apptDate.getTime() - config.second_reminder_hours * 60 * 60 * 1000)
-              : null;
-
-            await db.from("scheduled_reminders").insert([{
-              appointment_id: apt.id,
-              first_reminder_scheduled_at: firstReminderAt.toISOString(),
-              second_reminder_scheduled_at: secondReminderAt?.toISOString() || null,
-              channel: config.default_channel,
-              status: "pending",
-            }]);
-            queued++;
-          }
-        } catch {
-          // Appointment may already have a scheduled_reminder
-        }
-      }
-    }
-
-    // Step 2: Find pending reminders that are due
-    const { data: pending, error: fetchError } = await db
-      .from("scheduled_reminders")
-      .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name)")
-      .in("status", ["pending", "first_sent"])
-      .lte("first_reminder_scheduled_at", nowStr)
-      .limit(50);
-
-    if (fetchError) throw fetchError;
-    const items = pending || [];
-
-    // Also get items with second reminder due
-    const { data: secondDueItems } = await db
-      .from("scheduled_reminders")
-      .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name)")
-      .eq("status", "first_sent")
-      .lte("second_reminder_scheduled_at", nowStr)
-      .limit(50);
-
-    const allItems = [...items, ...(secondDueItems || [])];
-    const seenIds = new Set<string>();
-
-    for (const item of allItems) {
-      if (seenIds.has(item.id)) continue;
-      seenIds.add(item.id);
-
-      try {
-        const apt = (item as any).appointments;
-        if (!apt) continue;
-
-        // Determine which reminder to send
-        const firstDue = item.first_reminder_scheduled_at && new Date(item.first_reminder_scheduled_at) <= now && !item.first_reminder_sent_at;
-        const secondDue = item.second_reminder_scheduled_at && new Date(item.second_reminder_scheduled_at) <= now && !item.second_reminder_sent_at;
-
-        if (firstDue || secondDue) {
-          const reminderLabel = firstDue && !item.first_reminder_sent_at ? "Auto-reminder (first)" : "Auto-reminder (second)";
-          const channel = item.channel || "both";
-
-          await db.from("activity_logs").insert([{
-            action: `Reminder sent to ${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0,5)} with ${apt.doctor_name} via ${channel} [${reminderLabel}]`,
-            resource_type: "reminder",
-            created_at: nowStr,
-          }]);
-
-          // Update scheduled reminder status
-          const updates: Record<string, any> = {};
-          if (firstDue && !item.first_reminder_sent_at) {
-            updates.first_reminder_sent_at = nowStr;
-            updates.status = item.second_reminder_scheduled_at ? "first_sent" : "both_sent";
-          }
-          if (secondDue && !item.second_reminder_sent_at) {
-            updates.second_reminder_sent_at = nowStr;
-            updates.status = "both_sent";
-          }
-
-          if (Object.keys(updates).length > 0) {
-            await db.from("scheduled_reminders").update(updates).eq("id", item.id);
-            sent++;
-          }
-        }
-      } catch (err) {
-        console.error("Error processing scheduled reminder:", err);
-        errors++;
-      }
-    }
-
-    // Log the processing run
-    if (queued > 0 || sent > 0 || errors > 0) {
-      await db.from("auto_reminder_logs").insert([{
-        processed_at: nowStr,
-        reminders_queued: queued,
-        reminders_sent: sent,
-        errors,
-        details: { checkedItems: seenIds.size },
-      }]);
-    }
-
-    return { queued, checked: seenIds.size, sent, errors };
-  }, { queued: 0, checked: 0, sent: 0, errors: 0 });
+  // Runs the reminder job as a privileged system task. Manual triggers must
+  // be administrators; the Vercel cron path calls runScheduledReminders()
+  // directly from /api/cron/process-reminders behind CRON_SECRET.
+  await requireClinicAdmin();
+  return safeQuery(() => runScheduledReminders(), { queued: 0, checked: 0, sent: 0, errors: 0 });
 }
 
 // ─── Scheduled Reminder Stats ─────────────────────────────
 export async function getScheduledReminderStats() {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const now = new Date().toISOString();
 
     const [pending, sentToday, totalSent, config, logs] = await Promise.all([
@@ -1629,8 +1659,10 @@ export async function getScheduledReminderStats() {
 
 // ─── Clinic Settings ────────────────────────────────────────
 export async function getClinicSettings() {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return safeQuery(async () => {
-    const { data, error } = await getDb()
+    const { data, error } = await (await getDb())
       .from("clinic_settings")
       .select("*")
       .limit(1)
@@ -1641,15 +1673,17 @@ export async function getClinicSettings() {
 }
 
 export async function updateClinicSettings(formData: Record<string, any>) {
+  // Authorization gate (see @/lib/auth).
+  await requireClinicAdmin();
   return writeQuery(async () => {
-    const { data } = await getDb()
+    const { data } = await (await getDb())
       .from("clinic_settings")
       .select("id")
       .limit(1)
       .maybeSingle();
 
     if (!data?.id) {
-      const { data: created, error: createError } = await getDb()
+      const { data: created, error: createError } = await (await getDb())
         .from("clinic_settings")
         .insert([{ ...formData, updated_at: new Date().toISOString() }])
         .select()
@@ -1659,7 +1693,7 @@ export async function updateClinicSettings(formData: Record<string, any>) {
       return created;
     }
 
-    const { data: updated, error } = await getDb()
+    const { data: updated, error } = await (await getDb())
       .from("clinic_settings")
       .update({ ...formData, updated_at: new Date().toISOString() })
       .eq("id", data.id)
@@ -1673,8 +1707,10 @@ export async function updateClinicSettings(formData: Record<string, any>) {
 
 // ─── Patient Report Comparison ─────────────────────────────
 export async function getPatientComparisonData(patientId: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
   return safeQuery(async () => {
-    const db = getDb();
+    const db = await getDb();
     const threeMonthsAgo = new Date();
     threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
     const cutoffDate = localDateKey(threeMonthsAgo);
