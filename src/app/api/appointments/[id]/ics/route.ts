@@ -7,10 +7,15 @@ export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // A session is required; RLS then limits the row to the caller's clinic (or
+  // to a patient's own appointment), so a guessed UUID returns nothing.
   try {
-    // A session is required; RLS then limits the row to the caller's clinic (or
-    // to a patient's own appointment), so a guessed UUID returns nothing.
     await requireUser();
+  } catch {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
     const { id } = await params;
     if (!id) {
       return NextResponse.json({ error: "Appointment ID required" }, { status: 400 });
