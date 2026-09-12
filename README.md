@@ -74,9 +74,10 @@ npx supabase migration list --linked      # confirm what is applied
 ```
 
 Always dry-run first, and never run this against production without reading
-`DEPLOYMENT.md`. Migration `00004_pharmacy.sql` fails on a clean database (it
-alters `public.medicines` before `00007` creates it); it is harmless on the
-existing production database. Details and the workaround are in `DEPLOYMENT.md`.
+`DEPLOYMENT.md`. The migrations are a clean sequence: from a fresh database they
+apply end to end (including `00004_pharmacy.sql`, which now skips when
+`public.medicines` does not exist yet — `00007` creates it). `npm run test:rls`
+asserts this on every run.
 
 ## Tests, lint, type-check, build
 

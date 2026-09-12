@@ -71,22 +71,19 @@ containers already squat on (55432 / 55433).
 | `grants.sql` | Grants the table-level privileges Supabase provides by default, so the suite exercises policies (row-level) rather than `GRANT`s. |
 | `seed.sql` | Two clinics, staff in each, a self-registered `super_admin` attacker, an orphan `clinic_admin`, scoped patients/appointments/invoices/directories, and two `activity_logs` rows. |
 | `up.sh` / `down.sh` | Start / remove the throwaway `postgres:17-alpine` container. |
-| `run.sh` | The harness: fresh DB → stub + migrations → grants + seed → 36 assertions → cleanup. |
+| `run.sh` | The harness: fresh DB → stub + migrations → grants + seed → 44 assertions → cleanup. |
 
-## Known pre-existing issue: `00004_pharmacy.sql`
+## `00004_pharmacy.sql` on a clean database (fixed)
 
-Migration **`00004_pharmacy.sql` fails on a _clean_ database**: it issues
+Migration **`00004_pharmacy.sql`** used to fail on a clean database: it issues
 `ALTER TABLE public.medicines ...` before `00007_fixes.sql` ever creates
-`public.medicines`. This is a **pre-existing, known issue unrelated to tenant
-isolation** (a real progressively-migrated database had the table already).
+`public.medicines`. It now returns early (with a `RAISE NOTICE`) when the table
+is absent, which is correct because `00007` creates it with every column `00004`
+wanted.
 
-The runner handles this **exactly like `apply.sh`**: it applies every migration
-one at a time, records the `00004` failure, and **continues** so the remaining
-migrations still apply. `run.sh` additionally asserts that:
-* `00016_clinic_isolation_fix.sql` applied cleanly, and
-* **`00004_pharmacy.sql` is the only failing migration** (any other failure aborts the run).
-
-That `00004` line is therefore expected in the output, not a sign of a broken suite.
+The runner applies every migration one at a time and **aborts if any of them
+fails**, so the full set — `00001` through `00019` — must apply from zero on
+every run. No failure line is expected in the output.
 
 ## Safety notes
 

@@ -51,13 +51,15 @@ Last reviewed on branch `fix/tenant-isolation`.
 | `CRON_SECRET` documented for production + preview | Done | `DEPLOYMENT.md` §2a, including the preview-branch gotcha |
 | Edge Function deploy procedure (`--use-api`) | Done | `DEPLOYMENT.md` §4 |
 | Rollback procedure | Done | `DEPLOYMENT.md` §7 |
+| Clean-DB migration run | Done | `00004_pharmacy.sql` now skips when `public.medicines` is absent; `tests/rls/run.sh` aborts on any migration failure. |
+| Clinic-scoped catalog/config | Done | `00019_clinic_scope_global_tables.sql` gives `lab_tests`, `auto_reminder_config` and `auto_reminder_logs` a `clinic_id` and membership-gated policies. |
+| In-repo RLS acceptance suite | Done | `tests/rls/`, 44 assertions, `npm run test:rls`. |
 
 ## Outstanding
 
 | Item | Status | Detail |
 |---|---|---|
-| `00004_pharmacy.sql` breaks a clean-DB migration run | Outstanding | Alters `public.medicines` before `00007` creates it. Harmless on the current production DB (already applied incrementally); must be fixed before any from-scratch migration. Documented in `DEPLOYMENT.md` and `tests/rls/README.md`. |
-| Supabase dashboard: CAPTCHA on signup | Outstanding | Project setting, not code. |
+| Supabase dashboard: CAPTCHA on signup | Outstanding | Project setting, not code. Enabling it requires an hCaptcha/Turnstile secret first, or signup breaks. |
 | Supabase dashboard: leaked-password protection | Outstanding | Project setting, not code. |
 | Supabase dashboard: JWT expiry / refresh rotation | Outstanding | Default JWT lifetime still in effect. |
 | CSP allows `'unsafe-inline'` (+ `'unsafe-eval'`) | Outstanding | Required by Next.js inline bootstrap until nonce-based loading. `next.config.ts`. |
@@ -71,9 +73,9 @@ Last reviewed on branch `fix/tenant-isolation`.
 
 ## Suggested next steps
 
-1. Fix the `00004`/`00007` ordering so a fresh clone can migrate from zero.
-2. Enable CAPTCHA, leaked-password protection and a shorter JWT expiry in the
-   Supabase dashboard.
-3. Add CI that runs lint, type-check, build and `npm run test:rls`.
-4. Move the NVIDIA key out of `clinic_settings` into a platform secret.
-5. Either delete `/api/send-reminder` or document its external caller.
+1. Enable leaked-password protection and a shorter JWT expiry in the Supabase
+   dashboard. CAPTCHA needs an hCaptcha/Turnstile secret configured first, or
+   signup breaks.
+2. Add CI that runs lint, type-check, build and `npm run test:rls`.
+3. Move the NVIDIA key out of `clinic_settings` into a platform secret.
+4. Either delete `/api/send-reminder` or document its external caller.

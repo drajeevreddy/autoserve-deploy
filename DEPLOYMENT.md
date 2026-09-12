@@ -106,6 +106,13 @@ one. Vercel cron jobs run **only on the production deployment** by default; a
 Preview deployment will not fire the schedules in `vercel.json`, and its cron
 routes stay 401 unless `CRON_SECRET` is also set for preview.
 
+Note: you cannot scope a Preview variable to the project's production branch —
+`vercel env add CRON_SECRET preview main` fails with *"Cannot set Production
+Branch \"main\" for a Preview Environment Variable."*. Pass a real feature-branch
+name instead. Setting it for preview at all is optional here: the crons do not
+run in preview and the routes fail closed, so an unset preview secret is the
+safe state.
+
 ## 3. Database migrations
 
 Migrations are plain SQL in `supabase/migrations/`, applied in lexical order.
@@ -134,26 +141,23 @@ npx supabase migration list --linked
 Step 3 is the acceptance check: every migration you intended to apply should
 show as applied remotely with no pending rows.
 
-### Known issue: `00004_pharmacy.sql` fails on a clean database
+### `00004_pharmacy.sql` on a clean database (fixed)
 
-`00004_pharmacy.sql` runs `ALTER TABLE public.medicines ADD COLUMN ...` before
-`00007_fixes.sql` creates `public.medicines`. On a **fresh** database that table
-does not exist yet, so `00004` aborts with `relation "public.medicines" does not
-exist`. Because migrations run as one sequence, a from-scratch
-`supabase db push` stops there and never reaches `00016`–`00018`.
+`00004_pharmacy.sql` issues `ALTER TABLE public.medicines ADD COLUMN ...` before
+`00007_fixes.sql` creates `public.medicines`. On a fresh database the table does
+not exist yet, so it used to abort with `relation "public.medicines" does not
+exist` and stop the sequence before `00016`–`00019` ever ran.
 
-- On the **existing production database this is harmless**: the table was
-  created out of band during incremental development, so `00004`'s
-  `information_schema` guards found the columns and it was a no-op. Production
-  has all 18 migrations applied.
-- On a **clean database it is fatal to the run**. Before doing any from-scratch
-  migration, fix the ordering first (e.g. ensure `medicines` exists before
-  `00004`, or move `00004`'s column work into `00007`). Do not rewrite history
-  on the live database — those migrations are already recorded as applied.
+It now checks for the table first and returns early with a `RAISE NOTICE` when
+it is absent — correct, because `00007` creates `medicines` with every column
+`00004` wanted. The whole sequence therefore applies from zero.
 
-The RLS test suite (`tests/rls/apply.sh`) deliberately works around this by
-applying every migration one at a time and allowing `00004` to fail while
-asserting it is the *only* failure. See `tests/rls/README.md`.
+This edit is inert on the existing production database: `00004` is already
+recorded as applied and a migration is never re-run. Nothing about the live
+schema changes.
+
+`npm run test:rls` asserts every migration applies cleanly on a fresh database,
+so a regression here fails the suite.
 
 ### Migrations 00016–00018 (tenant isolation)
 
