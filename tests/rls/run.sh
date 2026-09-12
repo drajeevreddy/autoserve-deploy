@@ -95,20 +95,26 @@ trap 'rm -f "$APPLY_LOG"; cleanup' EXIT
 echo "### 0a. drop/create 'endocare' (fresh every run)"
 $BASE -d postgres -c "DROP DATABASE IF EXISTS endocare;" -c "CREATE DATABASE endocare;" >/dev/null 2>&1
 
-echo "### 0b. apply stub + all migrations (00004 is the known clean-DB failure)"
+echo "### 0b. apply stub + all migrations (must be a clean run)"
 bash "$SCRIPT_DIR/apply.sh" > "$APPLY_LOG" 2>&1
 grep -E '^(OK|FAIL|stub|---)' "$APPLY_LOG" | sed 's/^/    /'
 
-# Gate (not counted toward the 36 assertions): the isolation fix must apply, and
-# the only permitted failure is the pre-existing 00004-on-a-clean-DB one.
+# Gate (not counted toward the assertions): every migration must apply on a
+# fresh database. 00004 used to abort because it ALTERs public.medicines before
+# 00007 creates it; it now skips when the table is absent.
 if ! grep -q '^OK    00016_clinic_isolation_fix.sql' "$APPLY_LOG"; then
   echo "FATAL: 00016_clinic_isolation_fix.sql did not apply cleanly:" >&2
   sed 's/^/    /' "$APPLY_LOG" >&2
   exit 1
 fi
-unexpected=$(grep '^FAIL  ' "$APPLY_LOG" | grep -v 'FAIL  00004_pharmacy.sql' || true)
+if ! grep -q '^OK    00004_pharmacy.sql' "$APPLY_LOG"; then
+  echo "FATAL: 00004_pharmacy.sql must apply cleanly on a fresh database." >&2
+  sed 's/^/    /' "$APPLY_LOG" >&2
+  exit 1
+fi
+unexpected=$(grep '^FAIL  ' "$APPLY_LOG" || true)
 if [ -n "$unexpected" ]; then
-  echo "FATAL: unexpected migration failure(s):" >&2
+  echo "FATAL: migration failure(s) on a clean database:" >&2
   printf '%s\n' "$unexpected" | sed 's/^/    /' >&2
   exit 1
 fi
@@ -221,6 +227,19 @@ expect_eq "that legacy row does exist for a superuser" \
   "$(qa "SELECT count(*) FROM public.activity_logs WHERE action='Legacy unattributed activity';" | flat)" "1"
 # Attacker still cannot read the log trail.
 expect_eq "attacker sees 0 activity logs"              "$(as $US 'SELECT count(*) FROM public.activity_logs;')" "0"
+
+echo
+echo "### 10. Clinic-owned catalog / config is tenant-scoped (00019)"
+expect_eq "Clinic A staff see only Clinic A lab tests"  "$(as $UA 'SELECT count(*) FROM public.lab_tests;')" "1"
+expect_eq "Clinic B staff see only Clinic B lab tests"  "$(as $UB 'SELECT count(*) FROM public.lab_tests;')" "1"
+expect_eq "Clinic A staff cannot see Clinic B's test"   "$(as $UA "SELECT count(*) FROM public.lab_tests WHERE name='Clinic B Panel';")" "0"
+expect_eq "Clinic A admin sees only its own reminder config" \
+  "$(as $UC 'SELECT count(*) FROM public.auto_reminder_config;')" "1"
+expect_eq "Clinic A admin cannot see Clinic B's reminder config" \
+  "$(as $UC 'SELECT count(*) FROM public.auto_reminder_config WHERE enabled = false;')" "0"
+expect_eq "orphan clinic_admin sees 0 lab tests"        "$(as $UO 'SELECT count(*) FROM public.lab_tests;')" "0"
+expect_eq "orphan clinic_admin sees 0 reminder config"  "$(as $UO 'SELECT count(*) FROM public.auto_reminder_config;')" "0"
+expect_eq "orphan clinic_admin sees 0 reminder logs"    "$(as $UO 'SELECT count(*) FROM public.auto_reminder_logs;')" "0"
 
 echo
 echo "============================================"

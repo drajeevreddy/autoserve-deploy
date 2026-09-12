@@ -35,6 +35,13 @@ INSERT INTO public.clinic_staff (clinic_id, user_id, role, is_primary) VALUES
 INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at) VALUES
   (:'UO', 'orphan.admin@test', '{"full_name":"Orphan Admin","role":"clinic_admin"}', now());
 
+-- The signup trigger only permits unprivileged self-selection, so every
+-- privileged account above lands as 'patient'. Grant the elevated roles the way
+-- an administrator would (server-side), so the capability checks in the
+-- policies are genuinely exercised rather than trivially passing.
+UPDATE public.profiles SET role = 'clinic_admin' WHERE id = :'UC';
+UPDATE public.profiles SET role = 'clinic_admin' WHERE id = :'UO';
+
 -- One attributable audit row (Clinic A) and one legacy row with no actor.
 INSERT INTO public.activity_logs (clinic_id, user_id, action, resource_type, created_at) VALUES
   (:'QA', :'UA', 'Clinic A activity', 'activity', now()),
@@ -42,6 +49,19 @@ INSERT INTO public.activity_logs (clinic_id, user_id, action, resource_type, cre
 
 INSERT INTO public.doctors (clinic_id, name, specialization) VALUES
   (:'QA', 'Dr A', 'Endocrinology'), (:'QB', 'Dr B', 'Endocrinology');
+
+-- Clinic-owned operational data that must not leak across tenants (00019).
+INSERT INTO public.lab_tests (clinic_id, name, category, price) VALUES
+  (:'QA', 'Clinic A Panel', 'Blood', 100),
+  (:'QB', 'Clinic B Panel', 'Blood', 200);
+
+INSERT INTO public.auto_reminder_config (clinic_id, enabled, default_channel) VALUES
+  (:'QA', true,  'both'),
+  (:'QB', false, 'email');
+
+INSERT INTO public.auto_reminder_logs (clinic_id, reminders_queued, reminders_sent, errors) VALUES
+  (:'QA', 1, 1, 0),
+  (:'QB', 2, 2, 0);
 
 INSERT INTO public.patients (clinic_id, first_name, last_name, date_of_birth, phone) VALUES
   (:'QA', 'Rajesh', 'Kumar', '1980-01-01', '+919999000001'),

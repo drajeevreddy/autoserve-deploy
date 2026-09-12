@@ -167,9 +167,10 @@ exits non-zero if any assertion fails, so it is safe to wire into CI (the CI
 image needs Docker and `psql`). See `tests/rls/README.md` for the full list of
 assertions.
 
-Note the expected line about `00004_pharmacy.sql` failing on a clean database —
-the runner allows that one pre-existing failure and asserts every other
-migration applies. See `DEPLOYMENT.md` for details.
+The runner asserts that **every** migration applies cleanly on a fresh database,
+including `00004_pharmacy.sql` (which previously aborted because it altered
+`public.medicines` before `00007` created it; it now skips when the table is
+absent). Any migration failure aborts the run.
 
 ## 4. Residual risks and open items
 
@@ -206,8 +207,12 @@ not over-claimed.
 7. **`/api/send-reminder` is dead code.** Nothing in the app calls it; it is kept
    only for a scheduled caller and is gated by `CRON_SECRET`. It can be deleted
    once no external scheduler depends on it.
-8. **Migration `00004_pharmacy.sql` breaks a from-scratch migration run.** See
-   `DEPLOYMENT.md`. Not a runtime security issue on the current database.
+8. **Global catalog/config tables were role-checked until `00019`.** `lab_tests`,
+   `auto_reminder_config` and `auto_reminder_logs` used `is_admin()` without a
+   tenant predicate, so any `clinic_admin` could edit the shared catalog and
+   another clinic's reminder settings. They now carry `clinic_id` and are scoped
+   by membership plus role. Found by re-running the tenant-isolation audit over
+   the migration set; covered by the `00019` assertions in `tests/rls/`.
 
 ## 5. Reporting a problem
 

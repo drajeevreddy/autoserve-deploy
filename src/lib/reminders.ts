@@ -18,6 +18,7 @@ type ReminderConfig = {
   default_channel: string;
   first_reminder_hours: number;
   second_reminder_hours: number;
+  clinic_id?: string | null;
 };
 
 const DEFAULT_CONFIG: ReminderConfig = {
@@ -38,7 +39,7 @@ export async function runScheduledReminders() {
 
   const { data: configRow } = await db
     .from("auto_reminder_config")
-    .select("enabled, default_channel, first_reminder_hours, second_reminder_hours")
+    .select("enabled, default_channel, first_reminder_hours, second_reminder_hours, clinic_id")
     .limit(1)
     .maybeSingle();
   const config: ReminderConfig = configRow ?? DEFAULT_CONFIG;
@@ -90,7 +91,7 @@ export async function runScheduledReminders() {
   // Step 2: send the reminders that are due
   const { data: pending, error: fetchError } = await db
     .from("scheduled_reminders")
-    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name)")
+    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name, clinic_id)")
     .in("status", ["pending", "first_sent"])
     .lte("first_reminder_scheduled_at", nowStr)
     .limit(50);
@@ -98,7 +99,7 @@ export async function runScheduledReminders() {
 
   const { data: secondDue } = await db
     .from("scheduled_reminders")
-    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name)")
+    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name, clinic_id)")
     .eq("status", "first_sent")
     .lte("second_reminder_scheduled_at", nowStr)
     .limit(50);
@@ -129,6 +130,9 @@ export async function runScheduledReminders() {
         {
           action: `Reminder sent to ${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5)} with ${apt.doctor_name} via ${channel} [Auto-reminder (${label})]`,
           resource_type: "reminder",
+          // Stamp the tenant: the service role has no session, so the
+          // before-insert trigger cannot derive it.
+          clinic_id: apt.clinic_id ?? null,
           created_at: nowStr,
         },
       ]);
@@ -160,6 +164,7 @@ export async function runScheduledReminders() {
         reminders_sent: sent,
         errors,
         details: { checkedItems: seen.size },
+        clinic_id: config.clinic_id ?? null,
       },
     ]);
   }
