@@ -214,6 +214,23 @@ not over-claimed.
    by membership plus role. Found by re-running the tenant-isolation audit over
    the migration set; covered by the `00019` assertions in `tests/rls/`.
 
+9. **Patient data is transmitted to a third-party AI provider.** The report
+   comparison feature (`/compare` → `POST /api/ai/analyze`) sends the patient's
+   **name**, laboratory results with values/units/reference ranges, vitals,
+   clinical assessment/plan, HbA1c history and blood-sugar logs to NVIDIA's
+   hosted API (`integrate.api.nvidia.com`, model `meta/llama-3.1-70b-instruct`).
+   The route is staff-only, rate-limited, and now requires an explicit
+   consent acknowledgement in the UI, and every egress writes an audit row to
+   `activity_logs`. **No Data Processing Agreement is in place with NVIDIA**,
+   and the data is identifiable. Resolve before public launch: sign a DPA,
+   and/or de-identify before sending (drop the name, pseudonymise the patient,
+   coarsen dates), or disable the feature. Full detail:
+   `docs/phi-disclosure.md`, `docs/data-processing.md`, `PRIVACY.md`.
+10. **Other sub-processors are also undocumented legally.** Supabase
+   (ap-southeast-1 / Singapore), Vercel and Resend each receive data — Resend
+   would receive the patient's **name and email address** for reminders — and
+   none has a signed DPA. `docs/data-processing.md` tracks the status.
+
 ## 5. Reporting a problem
 
 Do not open a public issue for a suspected vulnerability. Contact the project
