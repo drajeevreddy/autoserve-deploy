@@ -1,31 +1,35 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
+import { isAuthorizedCronRequest, unauthorized } from "@/lib/secrets";
 
-export async function POST(request: NextRequest) {
+// ─── Reminder logging endpoint ─────────────────────────────
+// NOTE: nothing in the app calls this route (reminders are sent through the
+// `updateReminderServerAction` / `sendAppointmentReminder` server actions), so
+// it is kept only for scheduled callers and is locked behind CRON_SECRET. It
+// previously accepted anonymous POSTs that wrote to activity_logs with the
+// service-role key.
+
+export async function POST(request: Request) {
+  if (!isAuthorizedCronRequest(request)) {
+    return unauthorized();
+  }
+
   try {
     const body = await request.json();
-    const {
-      patientName,
-      appointmentDate,
-      appointmentTime,
-      doctorName,
-      channel,
-    } = body;
+    const { patientName, appointmentDate, appointmentTime, doctorName, channel } = body;
 
     if (!patientName) {
-      return NextResponse.json(
-        { error: "patientName is required" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "patientName is required" }, { status: 400 });
     }
 
-    // Log the reminder action
     const db = createAdminClient();
-    await db.from("activity_logs").insert([{
-      action: `Reminder sent to ${patientName} for ${appointmentDate || "—"} at ${appointmentTime?.slice(0,5) || "—"} with ${doctorName || "—"} via ${channel || "both"}`,
-      resource_type: "reminder",
-      created_at: new Date().toISOString(),
-    }]);
+    await db.from("activity_logs").insert([
+      {
+        action: `Reminder sent to ${patientName} for ${appointmentDate || "—"} at ${appointmentTime?.slice(0, 5) || "—"} with ${doctorName || "—"} via ${channel || "both"}`,
+        resource_type: "reminder",
+        created_at: new Date().toISOString(),
+      },
+    ]);
 
     return NextResponse.json({
       success: true,

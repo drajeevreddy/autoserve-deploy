@@ -1,18 +1,22 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { generateICSFile } from "@/lib/calendar";
-import { createAdminClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
 
 export async function GET(
-  request: NextRequest,
+  _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    // A session is required; RLS then limits the row to the caller's clinic (or
+    // to a patient's own appointment), so a guessed UUID returns nothing.
+    await requireUser();
     const { id } = await params;
     if (!id) {
       return NextResponse.json({ error: "Appointment ID required" }, { status: 400 });
     }
 
-    const db = createAdminClient();
+    const db = await createClient();
     const { data: apt, error } = await db
       .from("appointments")
       .select("*")

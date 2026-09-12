@@ -1,29 +1,27 @@
 import { NextResponse } from "next/server";
-import { processScheduledReminders } from "@/lib/queries";
+import { runScheduledReminders } from "@/lib/reminders";
+import { isAuthorizedCronRequest, unauthorized } from "@/lib/secrets";
 
 // ─── Cron Job: Process Scheduled Reminders ────────────────
-// This endpoint should be called periodically (every 15-30 minutes)
-// by a cron service like Vercel Cron Jobs, GitHub Actions, or uptimerobot.com
+// Scheduled by vercel.json (daily). Vercel sends
+// `Authorization: Bearer $CRON_SECRET`; anything without it gets a 401.
 //
-// Configuration:
-//   Add to vercel.json: { "crons": [{ "path": "/api/cron/process-reminders", "schedule": "*/15 * * * *" }] }
-//   Or use GitHub Actions with a scheduled workflow calling GET /api/cron/process-reminders
+// Calls the system implementation directly (not the guarded server action),
+// because there is no user session in a cron invocation.
 
-export async function GET() {
-  console.log("[Cron] Processing scheduled reminders...");
-  const startTime = Date.now();
+export async function GET(request: Request) {
+  if (!isAuthorizedCronRequest(request)) {
+    return unauthorized();
+  }
 
+  const start = Date.now();
   try {
-    const result = await processScheduledReminders();
-    const duration = Date.now() - startTime;
-
-    console.log(`[Cron] Done: ${result.sent} sent, ${result.errors} errors, ${result.checked} checked in ${duration}ms`);
-
+    const result = await runScheduledReminders();
     return NextResponse.json({
       status: 200,
       message: "Scheduled reminders processed",
       ...result,
-      durationMs: duration,
+      durationMs: Date.now() - start,
     });
   } catch (error: any) {
     console.error("[Cron] Error processing reminders:", error);
@@ -34,10 +32,8 @@ export async function GET() {
   }
 }
 
-// Also allow POST for flexibility
-export async function POST() {
-  return GET();
+export async function POST(request: Request) {
+  return GET(request);
 }
 
-// Allow cron jobs on Serverless/Edge
 export const runtime = "nodejs";

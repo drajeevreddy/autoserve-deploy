@@ -1,5 +1,20 @@
 import { NextResponse } from "next/server";
-import { getClinicSettings } from "@/lib/queries";
+import { createAdminClient } from "@/lib/supabase/server";
+import { requireStaff } from "@/lib/auth";
+
+// This route spends the clinic's NVIDIA key on PHI, so it is staff-only and
+// rate-limited per user. The limit is per serverless instance (best effort);
+// the authorization check is the real control.
+const WINDOW_MS = 60_000;
+const MAX_PER_WINDOW = 5;
+const requestLog = new Map<string, number[]>();
+function rateLimited(userId: string): boolean {
+  const now = Date.now();
+  const recent = (requestLog.get(userId) ?? []).filter((t) => now - t < WINDOW_MS);
+  recent.push(now);
+  requestLog.set(userId, recent);
+  return recent.length > MAX_PER_WINDOW;
+}
 
 // NVIDIA NIM API — Llama 3.1 70B endpoint
 const NVIDIA_NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
@@ -17,6 +32,20 @@ STRICT RULES:
 7. Keep the response concise, structured, and clinical — no marketing language.`;
 
 export async function POST(request: Request) {
+  let caller: Awaited<ReturnType<typeof requireStaff>>;
+  try {
+    caller = await requireStaff();
+  } catch {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (rateLimited(caller.userId)) {
+    return NextResponse.json(
+      { error: "Too many analysis requests. Please wait a minute and try again." },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await request.json();
     const { comparisonData, patientName } = body;
@@ -25,8 +54,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No comparison data provided" }, { status: 400 });
     }
 
-    // Get clinic's NVIDIA API key from settings
-    const settings = await getClinicSettings();
+    // Read the NVIDIA key with the service-role client only *after* the caller
+    // has been authorized above: clinic_settings is admin-only under RLS
+    // precisely because it stores this secret.
+    const { data: settings } = await createAdminClient()
+      .from("clinic_settings")
+      .select("nvidia_api_key")
+      .limit(1)
+      .maybeSingle();
     const apiKey = settings?.nvidia_api_key;
 
     if (!apiKey) {
