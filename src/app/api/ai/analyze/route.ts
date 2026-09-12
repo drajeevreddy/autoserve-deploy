@@ -2,6 +2,25 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/auth";
 
+// ---------------------------------------------------------------------------
+// PHI EGRESS — read before changing this route.
+//
+// What leaves the clinic's own systems: the patient's full name plus the
+// clinical payload assembled by buildComparisonPrompt() below — laboratory
+// results (values, units, reference ranges), vitals, the latest/previous
+// diagnosis/assessment and plan, HbA1c history, and blood-sugar logs.
+//
+// To whom: NVIDIA Corporation's hosted NIM inference endpoint
+// (https://integrate.api.nvidia.com/v1/chat/completions), running the model
+// "meta/llama-3.1-70b-instruct". NVIDIA is a third-party sub-processor that
+// sits outside the clinic's infrastructure. No Data Processing Agreement is
+// in place with NVIDIA at the time of writing — see docs/phi-disclosure.md.
+//
+// Controls in force: the call is staff-only (requireStaff below), rate-limited
+// per user, gated in the UI behind an explicit patient-consent acknowledgement,
+// and every transmission writes a PHI-egress row to activity_logs.
+// ---------------------------------------------------------------------------
+
 // This route spends the clinic's NVIDIA key on PHI, so it is staff-only and
 // rate-limited per user. The limit is per serverless instance (best effort);
 // the authorization check is the real control.
@@ -73,6 +92,33 @@ export async function POST(request: Request) {
 
     // Build a focused clinical summary for the model
     const prompt = buildComparisonPrompt(comparisonData, patientName);
+
+    // Audit the egress. This runs at the moment of transmission, after the
+    // caller has been authorized and the API key resolved, so the log records
+    // that PHI was sent to a third-party processor. Best-effort: an audit
+    // failure is reported to the server log rather than blocking clinical use,
+    // but it must never be silent (a PHI transfer without a record is the
+    // exact gap this row exists to close).
+    try {
+      const { error: auditError } = await createAdminClient()
+        .from("activity_logs")
+        .insert([
+          {
+            action: `PHI sent to AI provider (NVIDIA, model ${MODEL_NAME})`,
+            resource_type: "ai_analysis",
+            // Stamp the tenant and actor explicitly: the service role has no
+            // session, so the before-insert trigger cannot derive them.
+            clinic_id: caller.clinicId,
+            user_id: caller.userId,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      if (auditError) {
+        console.error("AI analysis PHI-egress audit insert failed:", auditError.message);
+      }
+    } catch (auditError) {
+      console.error("AI analysis PHI-egress audit insert threw:", auditError);
+    }
 
     const response = await fetch(NVIDIA_NIM_URL, {
       method: "POST",

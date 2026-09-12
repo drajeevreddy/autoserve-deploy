@@ -33,9 +33,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
+      delivered: false,
+      reason: "logging_only",
       smsSent: false,
       emailSent: false,
-      message: `Reminder logged for ${patientName}`,
+      message: `Reminder logged for ${patientName} — nothing was sent (this route only writes an audit row)`,
     });
   } catch (error: any) {
     console.error("Send reminder error:", error);

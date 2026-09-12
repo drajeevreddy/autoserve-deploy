@@ -1,8 +1,9 @@
 "use server";
 
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { requireStaff, requireClinicAdmin, requireCaller } from "@/lib/auth";
 import { runScheduledReminders } from "@/lib/reminders";
+import { sendEmail } from "@/lib/email";
 
 // ─── Helper ─────────────────────────────────────────────────
 async function safeQuery<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -757,13 +758,51 @@ export async function sendAppointmentReminder(appointmentId: string) {
   return safeQuery(async () => {
     const { data: apt } = await (await getDb())
       .from("appointments")
-      .select("patient_name, appointment_date, appointment_time, doctor_name")
+      .select("patient_name, appointment_date, appointment_time, doctor_name, patient_id, patients(email, first_name)")
       .eq("id", appointmentId)
       .single();
     if (!apt) throw new Error("Appointment not found");
-    await logActivity(`Reminder sent to ${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0,5)} with ${apt.doctor_name}`);
-    // In production, this would also call an email/SMS API
-    return { success: true, patientName: apt.patient_name, date: apt.appointment_date, time: apt.appointment_time };
+
+    const patient = apt.patients as
+      | { email?: string | null; first_name?: string | null }
+      | null
+      | undefined;
+    const patientEmail = patient?.email || undefined;
+    const base = {
+      patientName: apt.patient_name,
+      date: apt.appointment_date,
+      time: apt.appointment_time,
+    };
+    const where = `${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5)} with ${apt.doctor_name}`;
+
+    // No address on file -> cannot deliver. Report honestly.
+    if (!patientEmail) {
+      await logActivity(`Reminder NOT SENT to ${where} — no patient email on file`);
+      return { success: false, delivered: false, reason: "no_email", ...base };
+    }
+
+    const delivery = await sendEmail({
+      to: patientEmail,
+      subject: `Appointment reminder — ${apt.appointment_date}`,
+      text: `Hi ${patient?.first_name || apt.patient_name || "there"},\n\nThis is a reminder of your appointment on ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5) || ""} with ${apt.doctor_name || "your doctor"}.\n\nSee you soon.`,
+    });
+
+    if (!delivery.ok) {
+      const why = delivery.reason === "not_configured" ? "email not configured" : delivery.reason;
+      await logActivity(
+        `Reminder NOT SENT to ${where} — ${why}${delivery.detail ? `: ${delivery.detail}` : ""}`
+      );
+      return {
+        success: false,
+        delivered: false,
+        reason: delivery.reason,
+        detail: delivery.detail,
+        ...base,
+      };
+    }
+
+    await logActivity(`Reminder sent to ${where}`);
+    return { success: true, delivered: true, ...base };
   }, null);
 }
 
@@ -1063,18 +1102,73 @@ export async function getPatientTimeline(patientId: string) {
 }
 
 // ─── Patient Portal ───────────────────────────────────────
-export async function getPatientByEmail(email: string) {
+/**
+ * The patient record belonging to the signed-in account.
+ *
+ * Portal access is bound to `patients.auth_user_id` (migration 00020), an
+ * explicit link an administrator creates on the patient record - never to the
+ * staff-typed `patients.email`, which is unverified and only as trustworthy as
+ * reception's typing.
+ */
+export async function getMyPatient() {
   // Authorization gate (see @/lib/auth).
   await requireCaller();
   return safeQuery(async () => {
     const { data, error } = await (await getDb())
       .from("patients")
       .select("*")
-      .eq("email", email)
-      .single();
+      .not("auth_user_id", "is", null)
+      .maybeSingle();
     if (error) throw error;
     return data;
   }, null);
+}
+
+/**
+ * Attach a patient record to a real auth account (administrator only).
+ *
+ * The email lookup uses the service-role client deliberately: the clinic-scoped
+ * profile policies only expose staff of the caller's clinic, and the account
+ * being linked belongs to a patient, so it is not visible to the caller through
+ * RLS. The caller has already been authorised as a clinic administrator above,
+ * and the write itself still goes through the user-scoped client.
+ */
+export async function linkPatientPortalAccount(patientId: string, email: string) {
+  await requireClinicAdmin();
+  return writeQuery(async () => {
+    const admin = createAdminClient();
+    const { data: profile, error: lookupError } = await admin
+      .from("profiles")
+      .select("id, email")
+      .ilike("email", email.trim())
+      .maybeSingle();
+    if (lookupError) throw new Error(lookupError.message);
+    if (!profile) {
+      throw new Error("No account exists for that email. Ask the patient to sign up first.");
+    }
+
+    const { error } = await (await getDb())
+      .from("patients")
+      .update({ auth_user_id: profile.id })
+      .eq("id", patientId);
+    if (error) throw new Error(error.message);
+
+    await logActivity(`Linked portal account ${profile.email} to patient ${patientId}`);
+    return true;
+  }, false);
+}
+
+export async function unlinkPatientPortalAccount(patientId: string) {
+  await requireClinicAdmin();
+  return writeQuery(async () => {
+    const { error } = await (await getDb())
+      .from("patients")
+      .update({ auth_user_id: null })
+      .eq("id", patientId);
+    if (error) throw new Error(error.message);
+    await logActivity(`Unlinked portal account from patient ${patientId}`);
+    return true;
+  }, false);
 }
 
 export async function getPatientPortalData(patientId: string) {
@@ -1425,21 +1519,58 @@ export async function updateReminderServerAction(formData: {
       }
     } catch {}
 
-    await logActivity(
-      `Reminder sent to ${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0,5)} with ${apt.doctor_name} via ${formData.channel}`
-    );
-
-    return {
-      success: true,
+    const base = {
       patientName: apt.patient_name,
       date: apt.appointment_date,
       time: apt.appointment_time,
+    };
+    const where = `${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5)} with ${apt.doctor_name} via ${formData.channel}`;
+
+    if (!patientEmail) {
+      await logActivity(`Reminder NOT SENT to ${where} — no patient email on file`);
+      return { success: false, delivered: false, reason: "no_email", ...base };
+    }
+
+    const delivery = await sendEmail({
+      to: patientEmail,
+      subject: `Appointment reminder — ${apt.appointment_date}`,
+      text:
+        formData.message ||
+        `This is a reminder of your appointment on ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5) || ""} with ${apt.doctor_name || "your doctor"}.`,
+    });
+
+    if (!delivery.ok) {
+      const why = delivery.reason === "not_configured" ? "email not configured" : delivery.reason;
+      await logActivity(
+        `Reminder NOT SENT to ${where} — ${why}${delivery.detail ? `: ${delivery.detail}` : ""}`
+      );
+      return {
+        success: false,
+        delivered: false,
+        reason: delivery.reason,
+        detail: delivery.detail,
+        ...base,
+      };
+    }
+
+    await logActivity(`Reminder sent to ${where}`);
+
+    return {
+      success: true,
+      delivered: true,
+      ...base,
     };
   }, null);
 }
 
 // ─── Patient Notification Preferences ─────────────────────
-export async function getPatientPrefs(email: string) {
+/**
+ * Preferences for the signed-in patient. The `email` argument is retained for
+ * call-site compatibility but is no longer trusted: the row is resolved through
+ * the account link (patients.auth_user_id) and RLS, so passing someone else's
+ * address returns nothing.
+ */
+export async function getPatientPrefs(_email?: string) {
   // Authorization gate (see @/lib/auth).
   await requireCaller();
   return safeQuery(async () => {
@@ -1448,8 +1579,8 @@ export async function getPatientPrefs(email: string) {
     const { data: patient } = await db
       .from("patients")
       .select("id, phone, email, first_name, last_name")
-      .eq("email", email)
-      .single();
+      .not("auth_user_id", "is", null)
+      .maybeSingle();
     if (!patient) return null;
 
     // Try to get preferences from patient_notification_prefs table
@@ -1650,7 +1781,7 @@ export async function processScheduledReminders() {
   // be administrators; the Vercel cron path calls runScheduledReminders()
   // directly from /api/cron/process-reminders behind CRON_SECRET.
   await requireClinicAdmin();
-  return safeQuery(() => runScheduledReminders(), { queued: 0, checked: 0, sent: 0, errors: 0 });
+  return safeQuery(() => runScheduledReminders(), { queued: 0, checked: 0, sent: 0, errors: 0, skipped: 0 });
 }
 
 // ─── Scheduled Reminder Stats ─────────────────────────────

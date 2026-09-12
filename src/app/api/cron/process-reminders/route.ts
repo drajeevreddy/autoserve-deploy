@@ -20,7 +20,14 @@ export async function GET(request: Request) {
     return NextResponse.json({
       status: 200,
       message: "Scheduled reminders processed",
-      ...result,
+      queued: result.queued,
+      checked: result.checked,
+      sent: result.sent,
+      // New: due reminders that were NOT sent because the email provider is not
+      // configured (RESEND_API_KEY / REMINDER_FROM_EMAIL unset). Kept separate
+      // from `sent` so an unconfigured deployment never looks successful.
+      skipped: result.skipped,
+      errors: result.errors,
       durationMs: Date.now() - start,
     });
   } catch (error: any) {

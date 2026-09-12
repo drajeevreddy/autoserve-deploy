@@ -10,7 +10,7 @@ import { Calendar, FlaskConical, HeartPulse, Pill, User, ArrowRight, Clock, Phon
 import Link from "next/link";
 import { useEffect, useState, useRef } from "react";
 import { toast } from "sonner";
-import { getPatientByEmail, getPatientPortalData, getDoctors, bookAppointmentFromPortal, getPortalDocuments, uploadPatientDocument, deletePatientDocument, getPatientPrefs, savePatientNotificationPrefs } from "@/lib/queries";
+import { getMyPatient, getPatientPortalData, getDoctors, bookAppointmentFromPortal, getPortalDocuments, uploadPatientDocument, deletePatientDocument, getPatientPrefs, savePatientNotificationPrefs } from "@/lib/queries";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 import { generateGoogleCalendarUrl, generateOutlookCalendarUrl, downloadICSFile } from "@/lib/calendar";
 import { useAuth } from "@/hooks/use-auth";
@@ -31,7 +31,9 @@ export default function PortalPage() {
     if (authLoading) return;
     if (!user?.email) { setLoading(false); return; }
 
-    getPatientByEmail(user.email).then((patient) => {
+    // Access is bound to the account link an administrator created
+    // (patients.auth_user_id), never to a staff-typed email address.
+    getMyPatient().then((patient) => {
       if (!patient) { setLoading(false); return; }
       return getPatientPortalData(patient.id).then((portalData) => {
         setData(portalData as PortalData);

@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PASSWORD_MIN_LENGTH, isStrongPassword, passwordProblems } from "@/lib/password";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -22,8 +23,9 @@ export default function ResetPasswordPage() {
       return;
     }
 
-    if (password.length < 6) {
-      toast.error("Password must be at least 6 characters");
+    const problems = passwordProblems(password);
+    if (problems.length > 0) {
+      toast.error(`Password requirements not met: ${problems.join("; ")}`);
       return;
     }
 
@@ -61,9 +63,14 @@ export default function ResetPasswordPage() {
           <Input
             label="New Password"
             type="password"
-            placeholder="Min. 6 characters"
+            placeholder={`Min. ${PASSWORD_MIN_LENGTH} characters`}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            hint={
+              isStrongPassword(password)
+                ? "Password meets all requirements."
+                : `Needs at least ${PASSWORD_MIN_LENGTH} characters, including a lowercase letter, an uppercase letter, and a digit.`
+            }
             required
           />
           <Input

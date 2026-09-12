@@ -30,14 +30,16 @@ import {
   Syringe,
   Stethoscope,
   Receipt,
+  Link2,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { getPatientById, getPatientDocuments, getPatientAllergies, getPatientInvoices, getPatientTimeline, updatePatient } from "@/lib/queries";
+import { getPatientById, getPatientDocuments, getPatientAllergies, getPatientInvoices, getPatientTimeline, updatePatient, linkPatientPortalAccount, unlinkPatientPortalAccount } from "@/lib/queries";
 import { useParams } from "next/navigation";
 
 interface Patient {
+  auth_user_id?: string | null;
   id: string;
   first_name: string;
   last_name: string;
@@ -99,6 +101,38 @@ export default function PatientDetailPage() {
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [editForm, setEditForm] = useState<Record<string, string>>({});
   const [editSaving, setEditSaving] = useState(false);
+  const [portalEmail, setPortalEmail] = useState("");
+  const [portalSaving, setPortalSaving] = useState(false);
+
+  // Portal access is an explicit administrator action, never an email match.
+  const handleLinkPortal = async () => {
+    if (!patientId) return;
+    setPortalSaving(true);
+    try {
+      await linkPatientPortalAccount(patientId, portalEmail);
+      setPatient((await getPatientById(patientId)) as Patient);
+      setPortalEmail("");
+      toast.success("Portal account linked");
+    } catch (e: any) {
+      toast.error(e?.message || "Could not link the portal account");
+    } finally {
+      setPortalSaving(false);
+    }
+  };
+
+  const handleUnlinkPortal = async () => {
+    if (!patientId) return;
+    setPortalSaving(true);
+    try {
+      await unlinkPatientPortalAccount(patientId);
+      setPatient((await getPatientById(patientId)) as Patient);
+      toast.success("Portal access revoked");
+    } catch (e: any) {
+      toast.error(e?.message || "Could not revoke portal access");
+    } finally {
+      setPortalSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!patientId) return;
@@ -234,6 +268,52 @@ export default function PatientDetailPage() {
           <Button variant="outline" size="sm" onClick={openEdit}>Edit</Button>
         </div>
       </div>
+
+      {/* Patient portal access. Bound to an explicit account link
+          (patients.auth_user_id), not to the email typed into this record. */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Link2 className="h-4 w-4" /> Patient Portal Access
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {p.auth_user_id ? (
+            <>
+              <p className="text-sm text-secondary">
+                Linked. The patient can sign in and see their own appointments, lab results,
+                prescriptions and shared documents.
+              </p>
+              <Button variant="outline" size="sm" disabled={portalSaving} onClick={handleUnlinkPortal}>
+                {portalSaving ? "Working..." : "Revoke portal access"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-secondary">
+                Not linked. The patient must sign up first; an administrator then attaches that
+                account here. Access is never granted by matching the email on this record.
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  label="Patient sign-in email"
+                  placeholder="patient@example.com"
+                  value={portalEmail}
+                  onChange={(e) => setPortalEmail(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  className="sm:self-end"
+                  disabled={portalSaving || !portalEmail.trim()}
+                  onClick={handleLinkPortal}
+                >
+                  {portalSaving ? "Linking..." : "Link account"}
+                </Button>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[

@@ -1,14 +1,26 @@
 "use client";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { PASSWORD_MIN_LENGTH, isStrongPassword, passwordProblems } from "@/lib/password";
 import { createClient } from "@/lib/supabase/client";
 import { HeartPulse } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
+
+// Public self-serve signup can be turned off for invitation-only deployments by
+// setting NEXT_PUBLIC_ALLOW_PUBLIC_SIGNUP="false". Any other value (including
+// unset) keeps the current behaviour, so nothing changes until the flag is set.
+//
+// IMPORTANT: this gate only hides the form in the UI. It MUST be paired with
+// disabling signup in the Supabase Auth settings (Authentication -> Sign In /
+// Up -> turn off "Allow new users to sign up"). Otherwise accounts can still be
+// created directly against the Auth API with the public anon key.
+const PUBLIC_SIGNUP_ENABLED =
+  process.env.NEXT_PUBLIC_ALLOW_PUBLIC_SIGNUP !== "false";
 
 const roleOptions = [
   { value: "doctor", label: "Doctor" },
@@ -40,8 +52,9 @@ export default function SignupPage() {
       return;
     }
 
-    if (password.length < 6) {
-      toast.error("Password must be at least 6 characters");
+    const problems = passwordProblems(password);
+    if (problems.length > 0) {
+      toast.error(`Password requirements not met: ${problems.join("; ")}`);
       return;
     }
 
@@ -68,6 +81,30 @@ export default function SignupPage() {
     toast.success("Account created! Check your email to verify.");
     router.push("/auth/verify?email=" + encodeURIComponent(email));
   };
+
+  if (!PUBLIC_SIGNUP_ENABLED) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <div className="w-full max-w-sm px-8 text-center">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-accent-light">
+            <HeartPulse className="h-6 w-6 text-accent" />
+          </div>
+          <h2 className="text-xl font-semibold text-primary">Invitation only</h2>
+          <p className="mt-2 text-sm text-secondary">
+            New DocCare accounts are created by a clinic administrator. Ask your
+            administrator to set up your account, then sign in with the email
+            address they registered for you.
+          </p>
+          <Link
+            href="/auth/login"
+            className={buttonVariants({ className: "mt-6 w-full" })}
+          >
+            Back to sign in
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen">
@@ -130,9 +167,14 @@ export default function SignupPage() {
             <Input
               label="Password"
               type="password"
-              placeholder="Min. 6 characters"
+              placeholder={`Min. ${PASSWORD_MIN_LENGTH} characters`}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              hint={
+                isStrongPassword(password)
+                  ? "Password meets all requirements."
+                  : `Needs at least ${PASSWORD_MIN_LENGTH} characters, including a lowercase letter, an uppercase letter, and a digit.`
+              }
               required
             />
             <Input

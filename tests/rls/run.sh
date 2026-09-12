@@ -86,6 +86,7 @@ UB=bbbbbbbb-0000-0000-0000-000000000002
 UC=cccccccc-0000-0000-0000-000000000003
 US=dddddddd-0000-0000-0000-000000000004
 UO=eeeeeeee-0000-0000-0000-000000000005
+UZ=ffffffff-0000-0000-0000-000000000006
 QA=11111111-1111-1111-1111-111111111111
 QB=22222222-2222-2222-2222-222222222222
 
@@ -240,6 +241,15 @@ expect_eq "Clinic A admin cannot see Clinic B's reminder config" \
 expect_eq "orphan clinic_admin sees 0 lab tests"        "$(as $UO 'SELECT count(*) FROM public.lab_tests;')" "0"
 expect_eq "orphan clinic_admin sees 0 reminder config"  "$(as $UO 'SELECT count(*) FROM public.auto_reminder_config;')" "0"
 expect_eq "orphan clinic_admin sees 0 reminder logs"    "$(as $UO 'SELECT count(*) FROM public.auto_reminder_logs;')" "0"
+
+echo
+echo "### 11. Patient portal access is an explicit account link (00020)"
+expect_eq "linked patient account sees exactly its own record" "$(as $UZ 'SELECT count(*) FROM public.patients;')" "1"
+expect_eq "linked patient cannot see another clinic's record" \
+  "$(as $UZ "SELECT count(*) FROM public.patients WHERE clinic_id='$QB';")" "0"
+expect_eq "an account with no link sees no patient record"     "$(as $US 'SELECT count(*) FROM public.patients;')" "0"
+expect_eq "unlinked account cannot see the linked patient's appointments" \
+  "$(as $US 'SELECT count(*) FROM public.appointments;')" "0"
 
 echo
 echo "============================================"

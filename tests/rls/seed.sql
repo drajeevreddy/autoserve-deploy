@@ -68,6 +68,16 @@ INSERT INTO public.patients (clinic_id, first_name, last_name, date_of_birth, ph
   (:'QB', 'Rajesh', 'Kumar', '1990-02-02', '+919999000002'),
   (:'QB', 'Secret', 'PatientOfB', '1975-03-03', '+919999000003');
 
+-- Portal access is an explicit account link (00020), not an email match.
+-- UZ is a real patient account linked to the Clinic A record; the attacker (US)
+-- is an account with no link at all.
+\set UZ 'ffffffff-0000-0000-0000-000000000006'
+INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at) VALUES
+  (:'UZ', 'rajesh.patient@test', '{"full_name":"Rajesh Kumar","role":"patient"}', now());
+UPDATE public.patients SET auth_user_id = :'UZ'
+ WHERE clinic_id = :'QA' AND last_name = 'Kumar';
+
+
 INSERT INTO public.appointments
   (clinic_id, patient_name, appointment_date, start_time, end_time, doctor_name, type, title, status)
 VALUES

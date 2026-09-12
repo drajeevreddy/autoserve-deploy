@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/server";
+import { sendEmail } from "@/lib/email";
 
 /**
  * Scheduled-reminder processor.
@@ -36,6 +37,7 @@ export async function runScheduledReminders() {
   let sent = 0;
   let errors = 0;
   let queued = 0;
+  let skipped = 0;
 
   const { data: configRow } = await db
     .from("auto_reminder_config")
@@ -91,7 +93,7 @@ export async function runScheduledReminders() {
   // Step 2: send the reminders that are due
   const { data: pending, error: fetchError } = await db
     .from("scheduled_reminders")
-    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name, clinic_id)")
+    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name, clinic_id, patient_id, patients(email, first_name))")
     .in("status", ["pending", "first_sent"])
     .lte("first_reminder_scheduled_at", nowStr)
     .limit(50);
@@ -99,7 +101,7 @@ export async function runScheduledReminders() {
 
   const { data: secondDue } = await db
     .from("scheduled_reminders")
-    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name, clinic_id)")
+    .select("*, appointments(patient_name, appointment_date, appointment_time, doctor_name, clinic_id, patient_id, patients(email, first_name))")
     .eq("status", "first_sent")
     .lte("second_reminder_scheduled_at", nowStr)
     .limit(50);
@@ -125,17 +127,74 @@ export async function runScheduledReminders() {
 
       const label = firstIsDue ? "first" : "second";
       const channel = item.channel || "both";
+      // Email is the only channel with a provider wired up (see @/lib/email).
+      // SMS is not implemented, so we attempt email and record the true outcome
+      // rather than logging a "sent" row for a message that never left.
+      const target = `${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5)} with ${apt.doctor_name}`;
+      const suffix = `via ${channel} [Auto-reminder (${label})]`;
+      const patient = (apt as any).patients as
+        | { email?: string | null; first_name?: string | null }
+        | null
+        | undefined;
+      const patientEmail = patient?.email || undefined;
 
-      await db.from("activity_logs").insert([
-        {
-          action: `Reminder sent to ${apt.patient_name} for ${apt.appointment_date} at ${apt.appointment_time?.slice(0, 5)} with ${apt.doctor_name} via ${channel} [Auto-reminder (${label})]`,
-          resource_type: "reminder",
-          // Stamp the tenant: the service role has no session, so the
-          // before-insert trigger cannot derive it.
-          clinic_id: apt.clinic_id ?? null,
-          created_at: nowStr,
-        },
-      ]);
+      // The service role has no session, so stamp the tenant on every audit row;
+      // the before-insert trigger cannot derive it.
+      const logRow = (action: string) => ({
+        action,
+        resource_type: "reminder",
+        clinic_id: apt.clinic_id ?? null,
+        created_at: nowStr,
+      });
+
+      // No address on file -> nothing to deliver to. Fail visibly.
+      if (!patientEmail) {
+        await db
+          .from("activity_logs")
+          .insert([logRow(`Reminder NOT SENT to ${target} — no patient email on file ${suffix}`)]);
+        errors++;
+        continue;
+      }
+
+      const delivery = await sendEmail({
+        to: patientEmail,
+        subject: `Appointment reminder — ${apt.appointment_date}`,
+        text:
+          `Hi ${patient?.first_name || apt.patient_name || "there"},\n\n` +
+          `This is a reminder of your appointment on ${apt.appointment_date} at ` +
+          `${apt.appointment_time?.slice(0, 5) || ""}${apt.doctor_name ? ` with ${apt.doctor_name}` : ""}.\n\n` +
+          `See you soon.`,
+      });
+
+      // Provider not configured: we never attempted a send. Record it as skipped
+      // and do NOT advance the reminder, so it is retried once email is set up.
+      if (!delivery.ok && delivery.reason === "not_configured") {
+        await db
+          .from("activity_logs")
+          .insert([logRow(`Reminder NOT SENT (email not configured) to ${target} ${suffix}`)]);
+        skipped++;
+        continue;
+      }
+
+      // Real provider/network failure: record it as an error and leave the
+      // reminder pending so the next run can retry.
+      if (!delivery.ok) {
+        await db
+          .from("activity_logs")
+          .insert([
+            logRow(
+              `Reminder delivery failed (${delivery.reason}) to ${target} — ${
+                delivery.detail || "unknown error"
+              } ${suffix}`
+            ),
+          ]);
+        errors++;
+        continue;
+      }
+
+      await db
+        .from("activity_logs")
+        .insert([logRow(`Reminder sent to ${target} ${suffix}`)]);
 
       const updates: Record<string, any> = {};
       if (firstIsDue) {
@@ -156,18 +215,21 @@ export async function runScheduledReminders() {
     }
   }
 
-  if (queued > 0 || sent > 0 || errors > 0) {
+  if (queued > 0 || sent > 0 || errors > 0 || skipped > 0) {
     await db.from("auto_reminder_logs").insert([
       {
         processed_at: nowStr,
         reminders_queued: queued,
         reminders_sent: sent,
         errors,
-        details: { checkedItems: seen.size },
+        details: { checkedItems: seen.size, skipped },
         clinic_id: config.clinic_id ?? null,
       },
     ]);
   }
 
-  return { queued, checked: seen.size, sent, errors };
+  // Backwards compatible: the original keys are unchanged; `skipped` is new and
+  // counts reminders that were due but could not be sent because email is not
+  // configured. `sent` only counts messages the provider accepted.
+  return { queued, checked: seen.size, sent, errors, skipped };
 }

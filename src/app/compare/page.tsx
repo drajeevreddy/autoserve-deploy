@@ -3,8 +3,9 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { formatDate } from "@/lib/utils";
-import { Activity, Brain, FlaskConical, HeartPulse, Search, Stethoscope, TrendingDown, TrendingUp } from "lucide-react";
+import { Activity, AlertTriangle, Brain, FlaskConical, HeartPulse, Search, Stethoscope, TrendingDown, TrendingUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getPatients, getPatientComparisonData } from "@/lib/queries";
@@ -49,6 +50,10 @@ export default function ComparePage() {
   const [loading, setLoading] = useState(false);
   const [aiAnalysis, setAiAnalysis] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
+  // Explicit patient-consent acknowledgement for sending PHI to NVIDIA. Must be
+  // re-affirmed for every analysis and for every patient, so it is cleared on
+  // patient switch and again when an analysis completes.
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -63,6 +68,8 @@ export default function ComparePage() {
     setSelectedPatientId(patientId);
     setLoading(true);
     setAiAnalysis("");
+    // Consent is per-patient; a new selection must be re-acknowledged.
+    setConsentConfirmed(false);
     try {
       const data = await getPatientComparisonData(patientId);
       setComparisonData(data as ComparisonData);
@@ -75,6 +82,8 @@ export default function ComparePage() {
 
   const runAiAnalysis = async () => {
     if (!comparisonData) return;
+    // Guard the egress: never call the provider without the acknowledgement.
+    if (!consentConfirmed) return;
     setAiLoading(true);
     try {
       const patientName = comparisonData.patient
@@ -94,6 +103,8 @@ export default function ComparePage() {
       toast.error(err.message || "AI analysis failed");
     } finally {
       setAiLoading(false);
+      // Consent is single-shot: it must be re-affirmed before the next run.
+      setConsentConfirmed(false);
     }
   };
 
@@ -104,6 +115,35 @@ export default function ComparePage() {
       <div>
         <h1 className="text-lg font-semibold text-primary">Patient Report Comparison</h1>
         <p className="text-sm text-secondary">Compare latest vs previous visit reports (3-month window)</p>
+      </div>
+
+      {/* Always-visible PHI disclosure. Not a toast on purpose: the transfer is
+          a property of the AI Analysis feature, so the notice must persist on
+          screen for as long as the feature is available. */}
+      <div className="flex gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-warning mt-0.5" />
+        <div className="space-y-1.5 text-xs text-primary">
+          <p className="text-sm font-semibold text-warning">
+            AI Analysis sends this patient&apos;s data to NVIDIA&apos;s API
+          </p>
+          <p>
+            Running AI Analysis transits this patient&apos;s report data — including their name and their
+            clinical values — to NVIDIA&apos;s hosted API, where it is processed by the{" "}
+            <span className="font-medium">meta/llama-3.1-70b-instruct</span> model. NVIDIA is a
+            third-party service outside the clinic&apos;s own systems. For each analysis you must confirm
+            the patient has consented to this transfer.
+          </p>
+          <p>
+            <span className="font-medium">Data sent:</span> patient name; laboratory results (values,
+            units and reference ranges); vitals (blood pressure, pulse, glucose, temperature, oxygen
+            saturation, respiratory rate); latest and previous assessment/plan; HbA1c history; blood
+            sugar logs.
+          </p>
+          <p className="text-secondary">
+            No Data Processing Agreement is currently in place with NVIDIA. See{" "}
+            <span className="font-mono">docs/phi-disclosure.md</span>.
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -153,13 +193,32 @@ export default function ComparePage() {
                 {patient ? `${patient.first_name} ${patient.last_name} — Report Comparison` : "Report Comparison"}
               </CardTitle>
               {patient && (
-                <Button size="sm" onClick={runAiAnalysis} disabled={aiLoading} loading={aiLoading}>
+                <Button
+                  size="sm"
+                  onClick={runAiAnalysis}
+                  disabled={aiLoading || !consentConfirmed}
+                  loading={aiLoading}
+                >
                   <Brain className="h-3.5 w-3.5 mr-1" /> AI Analysis
                 </Button>
               )}
             </div>
           </CardHeader>
           <CardContent>
+            {patient && (
+              <div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 p-3">
+                <Checkbox
+                  id="ai-consent"
+                  checked={consentConfirmed}
+                  onChange={(e) => setConsentConfirmed(e.target.checked)}
+                  label="I confirm the patient has consented to their data being sent to NVIDIA's API for AI analysis"
+                />
+                <p className="mt-1.5 pl-6 text-xs text-secondary">
+                  The AI Analysis button stays disabled until this is checked. It resets after each
+                  analysis and whenever you switch patient.
+                </p>
+              </div>
+            )}
             {loading ? (
               <div className="space-y-3">
                 {[1, 2, 3].map((i) => (
