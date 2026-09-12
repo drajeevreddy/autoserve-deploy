@@ -102,9 +102,9 @@ for the next person who runs `config push`.
 
 ## Suggested next steps
 
-1. Enable leaked-password protection and a shorter JWT expiry in the Supabase
-   dashboard. CAPTCHA needs an hCaptcha/Turnstile secret configured first, or
-   signup breaks.
+1. Enable leaked-password protection and raise the password policy in the
+   Supabase dashboard (or via a Management API token). CAPTCHA needs an
+   hCaptcha/Turnstile secret configured first, or signup breaks.
 2. Add CI that runs lint, type-check, build and `npm run test:rls`.
 3. Move the NVIDIA key out of `clinic_settings` into a platform secret.
 4. Either delete `/api/send-reminder` or document its external caller.
