@@ -62,6 +62,12 @@ function localDateKey(d: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+// PostgREST filter operands are interpolated into a query string, so strip the
+// characters that could restructure the filter (`,`, `(`, `)`, `.`, `%`, `\`, `*`).
+function sanitizeFilterValue(value: string): string {
+  return value.replace(/[,().%\\*]/g, " ").trim();
+}
+
 // Normalize the appointment type the UI sends (e.g. "Consultation",
 // "Follow-up", "Review", "New Patient") to the constrained values used by the
 // appointments.type CHECK constraint / analytics queries.
@@ -214,7 +220,7 @@ export async function createAppointment(formData: {
     const { data: patient } = await (await getDb())
       .from("patients")
       .select("id")
-      .or(`first_name.ilike.${firstName},last_name.ilike.${lastName}`)
+      .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
       .limit(1)
       .maybeSingle();
 
@@ -445,7 +451,7 @@ export async function createLabOrder(formData: {
     const { data: patient } = await (await getDb())
       .from("patients")
       .select("id")
-      .or(`first_name.ilike.${firstName},last_name.ilike.${lastName}`)
+      .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
       .limit(1)
       .maybeSingle();
 
@@ -496,7 +502,7 @@ export async function createPrescription(formData: {
     const { data: patient } = await db
       .from("patients")
       .select("id")
-      .or(`first_name.ilike.${firstName},last_name.ilike.${lastName}`)
+      .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
       .limit(1)
       .maybeSingle();
 
@@ -618,9 +624,11 @@ export async function checkInPatient(patientName: string, doctorName: string) {
     let isWalkIn = false;
 
     if (firstName) {
-      const nameQuery = lastName
-        ? `and(first_name.ilike.${firstName},last_name.ilike.${lastName})`
-        : `first_name.ilike.${firstName}`;
+      const safeFirst = sanitizeFilterValue(firstName);
+      const safeLast = sanitizeFilterValue(lastName);
+      const nameQuery = safeLast
+        ? `and(first_name.ilike.${safeFirst},last_name.ilike.${safeLast})`
+        : `first_name.ilike.${safeFirst}`;
       const { data: patient } = await db
         .from("patients")
         .select("id")
@@ -646,27 +654,43 @@ export async function checkInPatient(patientName: string, doctorName: string) {
       isWalkIn = true;
     }
 
-    // Next token = max existing token_number + 1
-    const { data: maxRow } = await db
-      .from("queue")
-      .select("token_number")
-      .order("token_number", { ascending: false })
-      .limit(1);
-    const tokenNumber = (maxRow?.[0]?.token_number || 0) + 1;
+    // Allocate today's next token. Two receptionists checking in at once used to
+    // compute the same max+1 and create duplicate tokens; the unique index on
+    // (clinic_id, queue_date, token_number) now rejects the loser with 23505, so
+    // retry with a freshly read max.
+    const today = localDateKey();
+    let data: any = null;
+    let lastError: any = null;
+    for (let attempt = 0; attempt < 5 && !data; attempt++) {
+      const { data: maxRow } = await db
+        .from("queue")
+        .select("token_number")
+        .eq("queue_date", today)
+        .order("token_number", { ascending: false })
+        .limit(1);
+      const tokenNumber = (maxRow?.[0]?.token_number || 0) + 1;
 
-    const { data, error } = await db.from("queue").insert([
-      {
-        patient_name: patientName,
-        patient_id: patientId,
-        doctor_name: doctorName,
-        token: String(tokenNumber),
-        token_number: tokenNumber,
-        status: "checked_in",
-        priority: "normal",
-        is_walk_in: isWalkIn,
-      },
-    ]).select().single();
-    if (error) throw new Error(error.message);
+      const res = await db.from("queue").insert([
+        {
+          patient_name: patientName,
+          patient_id: patientId,
+          doctor_name: doctorName,
+          token: String(tokenNumber),
+          token_number: tokenNumber,
+          status: "checked_in",
+          priority: "normal",
+          is_walk_in: isWalkIn,
+        },
+      ]).select().single();
+
+      if (!res.error) {
+        data = res.data;
+        break;
+      }
+      lastError = res.error;
+      if (res.error.code !== "23505") throw new Error(res.error.message);
+    }
+    if (!data) throw new Error(lastError?.message || "Could not allocate a queue token");
 
     // Keep the matching appointment on today's schedule in sync
     await db
@@ -676,7 +700,7 @@ export async function checkInPatient(patientName: string, doctorName: string) {
       .eq("appointment_date", localDateKey())
       .eq("status", "scheduled");
 
-    await logActivity(`Checked in patient: ${patientName} (Token #${tokenNumber})`);
+    await logActivity(`Checked in patient: ${patientName} (Token #${data?.token_number})`);
     return data;
   }, null);
 }
