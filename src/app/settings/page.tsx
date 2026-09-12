@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
 import { Tabs } from "@/components/ui/tabs";
+import { useSearchParams } from "next/navigation";
 import { UserPlus, Trash2, Stethoscope, Bell, Calendar, Clock, CheckCircle2, Mail, Smartphone, Zap, RefreshCw, History, Activity } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -66,6 +67,15 @@ export default function SettingsPage() {
   const [autoReminderSaving, setAutoReminderSaving] = useState(false);
   const [reminderStats, setReminderStats] = useState<any>(null);
   const [runningManual, setRunningManual] = useState(false);
+
+  // Deep links such as /settings?tab=reminders (used by the Reminders page)
+  // must open that tab. Only known tab ids are honoured.
+  const searchParams = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const initialTab =
+    requestedTab && ["general", "doctors", "billing", "reminders"].includes(requestedTab)
+      ? requestedTab
+      : undefined;
 
   const refreshDoctors = () => {
     getDoctors().then((data) => setDoctors(data as Doctor[]));
@@ -230,6 +240,7 @@ export default function SettingsPage() {
       </div>
 
       <Tabs
+        defaultTab={initialTab}
         tabs={[
           {
             id: "general",
