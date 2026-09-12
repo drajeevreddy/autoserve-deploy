@@ -17,7 +17,9 @@ const roleOptions = [
   { value: "pharmacist", label: "Pharmacist" },
   { value: "lab_technician", label: "Lab Technician" },
   { value: "accountant", label: "Accountant" },
-  { value: "clinic_admin", label: "Clinic Admin" },
+  // Clinic Admin / Super Admin are deliberately not self-selectable: the signup
+  // trigger downgrades any privileged role to "patient" (migration 00016), and
+  // those accounts must be granted by an existing administrator.
 ];
 
 export default function SignupPage() {
