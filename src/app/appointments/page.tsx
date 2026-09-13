@@ -4,7 +4,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { formatDate } from "@/lib/utils";
 import {
@@ -36,7 +35,15 @@ import {
   getDoctors,
   checkInPatient,
   getAppointmentStats,
+  getPatients,
 } from "@/lib/queries";
+
+interface PatientOption {
+  id: string;
+  first_name: string;
+  last_name: string;
+  phone?: string | null;
+}
 
 interface Appointment {
   id: string;
@@ -70,7 +77,10 @@ function getWeekDates(baseDate: Date) {
   const monday = new Date(baseDate);
   monday.setDate(baseDate.getDate() + mondayOffset);
   const weekDays: Date[] = [];
-  for (let i = 0; i < 6; i++) {
+  // 7 days, Monday through Sunday. This used to stop at Saturday, so on a
+  // Sunday the strip had no button for today: "Today" selected a date the strip
+  // could not show and no day was ever highlighted.
+  for (let i = 0; i < 7; i++) {
     const d = new Date(monday);
     d.setDate(monday.getDate() + i);
     weekDays.push(d);
@@ -122,6 +132,9 @@ export default function AppointmentsPage() {
 
   // New appointment form
   const [formPatient, setFormPatient] = useState("");
+  const [patients, setPatients] = useState<PatientOption[]>([]);
+  const [patientQuery, setPatientQuery] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<{ id: string; name: string } | null>(null);
   const [formDate, setFormDate] = useState(selectedDate);
   const [formTime, setFormTime] = useState("09:00");
   const [formDoctor, setFormDoctor] = useState("");
@@ -163,6 +176,36 @@ export default function AppointmentsPage() {
       }).catch(() => setLoading(false));
   }, [selectedDate]);
 
+  // Patient list for the appointment picker. Scheduling used to take a free-text
+  // name and resolve it with an ilike match, which links the wrong record when
+  // two patients share a name.
+  useEffect(() => {
+    getPatients().then((data) => setPatients(data as PatientOption[])).catch(() => {});
+  }, []);
+
+  const patientMatches = patientQuery.trim()
+    ? patients.filter((p) => {
+        const q = patientQuery.trim().toLowerCase();
+        return (
+          `${p.first_name} ${p.last_name}`.toLowerCase().includes(q) ||
+          (p.phone || "").toLowerCase().includes(q)
+        );
+      }).slice(0, 6)
+    : [];
+
+  const resetPatientPicker = () => {
+    setSelectedPatient(null);
+    setPatientQuery("");
+    setFormPatient("");
+  };
+
+  const choosePatient = (p: PatientOption) => {
+    const name = `${p.first_name} ${p.last_name}`.trim();
+    setSelectedPatient({ id: p.id, name });
+    setFormPatient(name);
+    setPatientQuery("");
+  };
+
   const searchParams = useSearchParams();
   useEffect(() => {
     if (searchParams.get("new") === "true") {
@@ -201,14 +244,21 @@ export default function AppointmentsPage() {
   });
 
   const handleSchedule = async () => {
-    if (!formPatient.trim()) { toast.error("Please enter a patient name"); return; }
+    if (!selectedPatient) { toast.error("Select a patient from the list (register them first if they are new)"); return; }
     if (!formDoctor) { toast.error("Please select a doctor"); return; }
     setFormSaving(true);
     try {
-      await createAppointment({ patient_name: formPatient, appointment_date: formDate, appointment_time: formTime, doctor_name: formDoctor, type: formType });
+      await createAppointment({
+        patient_id: selectedPatient.id,
+        patient_name: selectedPatient.name,
+        appointment_date: formDate,
+        appointment_time: formTime,
+        doctor_name: formDoctor,
+        type: formType,
+      });
       toast.success("Appointment scheduled!");
       setShowNewAppointment(false);
-      setFormPatient("");
+      resetPatientPicker();
       setFormTime("09:00");
       setFormDoctor("");
       setFormType("Consultation");
@@ -337,7 +387,9 @@ export default function AppointmentsPage() {
                 className={`flex flex-1 flex-col items-center rounded-lg border p-3 transition-colors ${isSelected ? "border-accent bg-accent-light" : "border-border hover:bg-hover"}`}>
                 <span className="text-[11px] font-medium text-secondary">{formatDayName(day)}</span>
                 <span className={`mt-1 text-base font-semibold ${isSelected ? "text-accent" : "text-primary"}`}>{day.getDate()}</span>
-                <span className="text-[10px] text-secondary mt-0.5">{isSelected ? `${appointments.length} slots` : "—"}</span>
+                <span className="text-[10px] text-secondary mt-0.5">
+                  {isSelected ? `${appointments.length} booked` : "—"}
+                </span>
               </button>
             );
           })}
@@ -539,7 +591,50 @@ export default function AppointmentsPage() {
         title="New Appointment" description="Schedule a new patient appointment">
         <DialogContent>
           <div className="space-y-4">
-            <Input label="Patient Name" placeholder="Enter patient name" value={formPatient} onChange={(e) => setFormPatient(e.target.value)} />
+            <div>
+              <label className="block text-sm font-medium text-primary mb-1.5">Patient</label>
+              {selectedPatient ? (
+                <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-primary">{selectedPatient.name}</p>
+                    <p className="text-[10px] text-secondary">{selectedPatient.id.slice(0, 8)}</p>
+                  </div>
+                  <button type="button" onClick={resetPatientPicker}
+                    className="text-xs font-medium text-accent hover:underline">
+                    Change
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Search by name or phone"
+                    value={patientQuery}
+                    onChange={(e) => setPatientQuery(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+                  />
+                  {patientQuery.trim().length > 0 && (
+                    <div className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-border">
+                      {patientMatches.length === 0 ? (
+                        <p className="p-3 text-xs text-secondary">
+                          No patient matches “{patientQuery.trim()}”.{" "}
+                          <a href="/patients/new" className="text-accent underline">Register the patient</a>{" "}
+                          first, then schedule.
+                        </p>
+                      ) : (
+                        patientMatches.map((p) => (
+                          <button key={p.id} type="button" onClick={() => choosePatient(p)}
+                            className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-hover">
+                            <span className="text-sm text-primary">{p.first_name} {p.last_name}</span>
+                            <span className="text-[10px] text-secondary">{p.phone || ""}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-sm font-medium text-primary mb-1.5">Date</label>
@@ -573,7 +668,7 @@ export default function AppointmentsPage() {
           </div>
         </DialogContent>
         <DialogFooter>
-          <Button variant="outline" onClick={() => setShowNewAppointment(false)}>Cancel</Button>
+          <Button variant="outline" onClick={() => { resetPatientPicker(); setShowNewAppointment(false); }}>Cancel</Button>
           <Button onClick={handleSchedule} disabled={formSaving} loading={formSaving}>Schedule</Button>
         </DialogFooter>
       </Dialog>

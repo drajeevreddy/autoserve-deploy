@@ -116,6 +116,36 @@ export default function ConsultationWorkspace() {
     setVitals((prev) => ({ ...prev, [field]: value }));
   };
 
+  // Plausible clinical ranges. The fields are plain number inputs with no bounds,
+  // so a typo (pulse -50, systolic 9999, glucose 30000) was stored as a vital
+  // sign with no complaint. Reject out-of-range values at save time, and mirror
+  // the bounds on the inputs themselves.
+  const VITALS_BOUNDS = {
+    bp_systolic: { label: "BP systolic", min: 50, max: 300 },
+    bp_diastolic: { label: "BP diastolic", min: 30, max: 200 },
+    pulse: { label: "Pulse", min: 20, max: 250 },
+    temperature: { label: "Temperature", min: 90, max: 110 },
+    glucose: { label: "Glucose", min: 10, max: 1000 },
+    oxygen_saturation: { label: "SpO2", min: 50, max: 100 },
+    respiratory_rate: { label: "Respiratory rate", min: 4, max: 60 },
+  } as const;
+
+  const vitalsProblems = (): string[] => {
+    const problems: string[] = [];
+    for (const [field, bounds] of Object.entries(VITALS_BOUNDS)) {
+      const raw = (vitals as Record<string, string>)[field];
+      if (raw === "" || raw === undefined || raw === null) continue;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < bounds.min || value > bounds.max) {
+        problems.push(`${bounds.label} must be ${bounds.min}–${bounds.max} (got ${raw})`);
+      }
+    }
+    if (vitals.bp_systolic && vitals.bp_diastolic && Number(vitals.bp_diastolic) >= Number(vitals.bp_systolic)) {
+      problems.push("BP diastolic must be lower than BP systolic");
+    }
+    return problems;
+  };
+
   useEffect(() => {
     if (!patientId) return;
     getPatientById(patientId).then((data) => {
@@ -218,6 +248,11 @@ export default function ConsultationWorkspace() {
       toast.error("Patient not loaded — nothing was saved");
       return;
     }
+    const vitalsIssue = vitalsProblems();
+    if (vitalsIssue.length > 0) {
+      toast.error(`Check the vitals before saving — ${vitalsIssue.join("; ")}`);
+      return;
+    }
     submittingRef.current = true;
     setSaving(true);
     collectCustomNames();
@@ -246,6 +281,11 @@ export default function ConsultationWorkspace() {
     if (submittingRef.current) return;
     if (!patientId || !patient) {
       toast.error("Patient not loaded — nothing was saved");
+      return;
+    }
+    const vitalsIssue = vitalsProblems();
+    if (vitalsIssue.length > 0) {
+      toast.error(`Check the vitals before completing — ${vitalsIssue.join("; ")}`);
       return;
     }
     submittingRef.current = true;
@@ -407,47 +447,50 @@ export default function ConsultationWorkspace() {
           <div className="grid grid-cols-2 gap-1.5">
             <div>
               <label className="text-[10px] text-secondary">BP Systolic</label>
-              <input type="number" placeholder="120"
+              <input type="number" placeholder="120" min={50} max={300}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.bp_systolic} onChange={(e) => updateVital("bp_systolic", e.target.value)} />
             </div>
             <div>
               <label className="text-[10px] text-secondary">BP Diastolic</label>
-              <input type="number" placeholder="80"
+              <input type="number" placeholder="80" min={30} max={200}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.bp_diastolic} onChange={(e) => updateVital("bp_diastolic", e.target.value)} />
             </div>
             <div>
               <label className="text-[10px] text-secondary">Pulse (bpm)</label>
-              <input type="number" placeholder="72"
+              <input type="number" placeholder="72" min={20} max={250}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.pulse} onChange={(e) => updateVital("pulse", e.target.value)} />
             </div>
             <div>
               <label className="text-[10px] text-secondary">Temp (&deg;F)</label>
-              <input type="number" placeholder="98.6" step="0.1"
+              <input type="number" placeholder="98.6" step="0.1" min={90} max={110}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.temperature} onChange={(e) => updateVital("temperature", e.target.value)} />
             </div>
             <div>
               <label className="text-[10px] text-secondary">Glucose (mg/dL)</label>
-              <input type="number" placeholder="100"
+              <input type="number" placeholder="100" min={10} max={1000}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.glucose} onChange={(e) => updateVital("glucose", e.target.value)} />
             </div>
             <div>
               <label className="text-[10px] text-secondary">SpO2 (%)</label>
-              <input type="number" placeholder="98"
+              <input type="number" placeholder="98" min={50} max={100}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.oxygen_saturation} onChange={(e) => updateVital("oxygen_saturation", e.target.value)} />
             </div>
             <div className="col-span-2">
               <label className="text-[10px] text-secondary">Respiratory Rate</label>
-              <input type="number" placeholder="16"
+              <input type="number" placeholder="16" min={4} max={60}
                 className="w-full h-7 rounded-md border border-border bg-surface px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 value={vitals.respiratory_rate} onChange={(e) => updateVital("respiratory_rate", e.target.value)} />
             </div>
           </div>
+          {vitalsProblems().length > 0 && (
+            <p className="text-[10px] text-error">{vitalsProblems().join(" · ")}</p>
+          )}
           {vitals.bp_systolic && vitals.bp_diastolic && (
             <div className="flex items-center gap-1 text-[10px] text-accent">
               <HeartPulse className="h-3 w-3" />

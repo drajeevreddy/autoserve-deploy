@@ -22,7 +22,31 @@ const breadcrumbMap: Record<string, string> = {
   "/laboratory": "Laboratory",
   "/analytics": "Analytics",
   "/settings": "Settings",
+  "/reminders": "Reminders",
+  "/queue-board": "Queue Board",
+  "/kiosk": "Kiosk",
+  "/compare": "Compare",
+  "/history": "History",
+  "/pharmacy": "Pharmacy",
+  "/doctors/schedule": "Doctor Schedule",
+  "/portal": "Patient Portal",
 };
+
+// Detail routes (/patients/<uuid>, /consultation/<uuid>) and any route missing
+// from the map used to fall back to the literal "Dashboard", so the header
+// named the wrong page. Derive the label from the path instead: drop a trailing
+// id segment and use the parent route's name.
+function breadcrumbFor(pathname: string) {
+  if (breadcrumbMap[pathname]) return breadcrumbMap[pathname];
+  const segments = pathname.split("/").filter(Boolean);
+  const last = segments[segments.length - 1] || "";
+  const isId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(last);
+  const segment = isId ? segments[segments.length - 2] : last;
+  if (!segment) return "Dashboard";
+  const parent = breadcrumbMap[`/${segment}`];
+  if (parent) return parent;
+  return segment.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 export function Header() {
   const pathname = usePathname();
@@ -33,6 +57,11 @@ export function Header() {
   const [searchFocused, setSearchFocused] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profile, setProfile] = useState<{ full_name?: string; role?: string }>({});
+  // The profile fetch is async, so before it resolved the chip rendered the
+  // session email plus the literal role "Staff" — wrong for every non-staff
+  // account and a visible flash on each navigation. Track the load separately
+  // and render a placeholder instead of a wrong role.
+  const [profileLoaded, setProfileLoaded] = useState(false);
   const [notifs, setNotifs] = useState<any>({ appointmentsToday: 0, pendingLabs: 0, lowStockItems: 0, appointments: [], labOrders: [], lowStockMeds: [] });
   const notifRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -44,11 +73,20 @@ export function Header() {
   }, []);
 
   useEffect(() => {
-    if (user?.id) {
-      getProfileByUserId(user.id).then((data) => {
+    if (!user?.id) return;
+    let cancelled = false;
+    getProfileByUserId(user.id)
+      .then((data) => {
+        if (cancelled) return;
         if (data) setProfile(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setProfileLoaded(true);
       });
-    }
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   useEffect(() => {
@@ -82,7 +120,7 @@ export function Header() {
 
   const { theme, toggleTheme } = useTheme();
   const totalNotifs = notifs.appointmentsToday + notifs.pendingLabs + notifs.lowStockItems;
-  const breadcrumb = breadcrumbMap[pathname] || "Dashboard";
+  const breadcrumb = breadcrumbFor(pathname);
 
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center border-b border-border bg-surface/80 backdrop-blur-sm">
@@ -220,7 +258,11 @@ export function Header() {
               <Avatar name={profile.full_name || user?.email || "User"} size="sm" />
               <div className="hidden text-left sm:block">
                 <p className="text-xs font-medium text-primary">{profile.full_name || user?.email || "User"}</p>
-                <p className="text-[10px] text-secondary capitalize">{profile.role || "Staff"}</p>
+                {profileLoaded ? (
+                  <p className="text-[10px] text-secondary capitalize">{profile.role || "—"}</p>
+                ) : (
+                  <span className="mt-0.5 block h-2.5 w-14 animate-pulse rounded bg-hover" aria-hidden="true" />
+                )}
               </div>
             </button>
           }
@@ -232,7 +274,9 @@ export function Header() {
             {user?.email && (
               <p className="truncate text-xs text-secondary">{user.email}</p>
             )}
-            <p className="mt-1 text-[10px] capitalize text-secondary">{profile.role || "Staff"}</p>
+            <p className="mt-1 text-[10px] capitalize text-secondary">
+              {profileLoaded ? profile.role || "—" : "Loading…"}
+            </p>
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={signOut} destructive>

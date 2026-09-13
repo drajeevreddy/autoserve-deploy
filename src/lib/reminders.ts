@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/server";
+import { localDateKey } from "@/lib/utils";
 import { sendEmail } from "@/lib/email";
 
 /**
@@ -33,7 +34,7 @@ export async function runScheduledReminders() {
   const db = createAdminClient();
   const now = new Date();
   const nowStr = now.toISOString();
-  const horizon = new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString().split("T")[0];
+  const horizon = localDateKey(new Date(now.getTime() + 48 * 60 * 60 * 1000));
   let sent = 0;
   let errors = 0;
   let queued = 0;
@@ -48,7 +49,7 @@ export async function runScheduledReminders() {
 
   // Step 1: queue reminders for upcoming appointments that have none yet
   if (config.enabled) {
-    const today = now.toISOString().split("T")[0];
+    const today = localDateKey(now);
     const { data: upcoming } = await db
       .from("appointments")
       .select("id, appointment_date, appointment_time")

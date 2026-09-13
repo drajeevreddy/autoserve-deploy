@@ -3,7 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs } from "@/components/ui/tabs";
-import { formatDate } from "@/lib/utils";
+import { formatDate, localDateKey } from "@/lib/utils";
 import { Bell, Calendar, CheckCircle2, Clock, Mail, Send, History, Stethoscope, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -100,7 +100,7 @@ export default function RemindersPage() {
     }).catch(() => setLoading(false));
   }, []);
 
-  const today = new Date().toISOString().split("T")[0];
+  const today = localDateKey();
   const upcoming = (appointments || []).filter(
     (a) => a.appointment_date >= today && (a.status === "scheduled" || a.status === "checked_in")
   ).sort((a, b) => a.appointment_date.localeCompare(b.appointment_date));

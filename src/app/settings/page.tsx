@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs } from "@/components/ui/tabs";
 import { useSearchParams } from "next/navigation";
 import { UserPlus, Trash2, Stethoscope, Bell, Calendar, Clock, CheckCircle2, Zap, RefreshCw, History, Activity } from "lucide-react";
+import { localDateKey, toLocalDate } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getDoctors, addDoctor, removeDoctor, getAppointments, getAutoReminderConfig, saveAutoReminderConfig, getScheduledReminderStats, processScheduledReminders, getClinicSettings, updateClinicSettings, sendAppointmentReminder } from "@/lib/queries";
@@ -21,7 +22,7 @@ interface Doctor {
 
 function formatDate(d: string | null | undefined) {
   if (!d) return "--";
-  const date = new Date(d);
+  const date = toLocalDate(d);
   return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
@@ -126,7 +127,7 @@ export default function SettingsPage() {
   };
 
   const loadUpcomingAppointments = () => {
-    const today = new Date().toISOString().split("T")[0];
+    const today = localDateKey();
     return getAppointments().then((appts: any) => {
       const upcoming = (appts || []).filter((a: any) =>
         a.appointment_date >= today && (a.status === "scheduled" || a.status === "checked_in")

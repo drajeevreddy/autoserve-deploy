@@ -31,6 +31,20 @@ interface ActivityItem {
   created_at: string;
 }
 
+// Before the fetches resolved, every panel below rendered its empty state, so a
+// freshly loaded dashboard claimed "No appointments today" and "No recent
+// activity" and showed 0 in Quick Stats while real data existed. Render a
+// skeleton while loading instead of a false empty state.
+function LoadingRows({ rows = 3, label = "Loading" }: { rows?: number; label?: string }) {
+  return (
+    <div className="space-y-3 p-2" aria-busy="true" aria-label={label}>
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="h-10 animate-pulse rounded-lg bg-hover" />
+      ))}
+    </div>
+  );
+}
+
 export default function DashboardPage() {
   const [metrics, setMetrics] = useState<Metric[]>([
     { label: "Appointments Today", value: "—", change: "Loading...", icon: Calendar, trend: "up" },
@@ -120,7 +134,9 @@ export default function DashboardPage() {
             </div>
           </CardHeader>
           <CardContent>
-            {queue.length === 0 ? (
+            {loading ? (
+              <LoadingRows rows={3} label="Loading queue" />
+            ) : queue.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8">
                 <Users className="h-8 w-8 text-secondary/40 mb-2" />
                 <p className="text-xs text-secondary">No patients in queue</p>
@@ -156,7 +172,9 @@ export default function DashboardPage() {
             </div>
           </CardHeader>
           <CardContent>
-            {appointments.length === 0 ? (
+            {loading ? (
+              <LoadingRows rows={3} label="Loading today's appointments" />
+            ) : appointments.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8">
                 <Calendar className="h-8 w-8 text-secondary/40 mb-2" />
                 <p className="text-sm text-secondary">No appointments today</p>
@@ -190,7 +208,9 @@ export default function DashboardPage() {
             </div>
           </CardHeader>
           <CardContent>
-            {activities.length === 0 ? (
+            {loading ? (
+              <LoadingRows rows={4} label="Loading recent activity" />
+            ) : activities.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8">
                 <Activity className="h-8 w-8 text-secondary/40 mb-2" />
                 <p className="text-xs text-secondary">No recent activity</p>
@@ -230,7 +250,11 @@ export default function DashboardPage() {
               ].map((stat) => (
                 <div key={stat.label} className="rounded-lg border border-border bg-surface p-3">
                   <p className="text-[11px] font-medium text-secondary">{stat.label}</p>
-                  <p className="mt-1 text-lg font-semibold text-primary">{stat.value}</p>
+                  {loading ? (
+                    <span className="mt-1 block h-6 w-10 animate-pulse rounded bg-hover" aria-hidden="true" />
+                  ) : (
+                    <p className="mt-1 text-lg font-semibold text-primary">{stat.value}</p>
+                  )}
                   <p className="text-[11px] text-secondary">{stat.change}</p>
                 </div>
               ))}

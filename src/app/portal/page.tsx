@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Tabs } from "@/components/ui/tabs";
-import { formatDate, calculateAge } from "@/lib/utils";
+import { formatDate, calculateAge, localDateKey } from "@/lib/utils";
 import { Calendar, FlaskConical, HeartPulse, Pill, User, ArrowRight, Clock, Phone, Mail, MapPin, Plus, Stethoscope, Upload, FileText, Download, Trash2, ExternalLink, CalendarClock, Bell, Smartphone, Save } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState, useRef } from "react";
@@ -733,7 +733,7 @@ export default function PortalPage() {
                 <input
                   type="date"
                   value={bookingForm.date}
-                  min={new Date().toISOString().split("T")[0]}
+                  min={localDateKey()}
                   onChange={(e) => setBookingForm((f) => ({ ...f, date: e.target.value }))}
                   className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
                 />

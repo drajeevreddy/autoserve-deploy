@@ -14,13 +14,25 @@ export function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
+// A bare "YYYY-MM-DD" handed to `new Date()` is parsed as UTC midnight, so every
+// formatter below rendered the previous day for any timezone west of UTC while
+// the calendar that produced the value highlighted the correct one. Parse
+// date-only strings as local calendar dates; full timestamps are untouched.
+export function toLocalDate(date: string | Date): Date {
+  if (typeof date === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  return new Date(date);
+}
+
 export function formatDate(date: string | Date, options?: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
     ...options,
-  }).format(new Date(date));
+  }).format(toLocalDate(date));
 }
 
 export function formatTime(date: string | Date): string {
@@ -28,11 +40,22 @@ export function formatTime(date: string | Date): string {
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
-  }).format(new Date(date));
+  }).format(toLocalDate(date));
 }
 
 export function formatDateTime(date: string | Date): string {
   return `${formatDate(date)} ${formatTime(date)}`;
+}
+
+// Local-time "YYYY-MM-DD". `toISOString()` is a UTC serialization: between
+// 00:00 and 05:30 IST it reports yesterday, so every "today" filter, invoice
+// date and reminder window computed that way was a day off for the clinic's own
+// timezone while the dashboard header said otherwise.
+export function localDateKey(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 export function generateId(length: number = 12): string {

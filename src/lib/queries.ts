@@ -208,27 +208,35 @@ export async function createAppointment(formData: {
   appointment_time: string;
   doctor_name: string;
   type: string;
+  patient_id?: string | null;
 }) {
   // Authorization gate (see @/lib/auth).
   await requireStaff();
   return writeQuery(async () => {
     const appointment_time = formData.appointment_time || "09:00";
 
-    // Try to resolve patient_id from name
-    const nameParts = formData.patient_name.trim().split(" ");
-    const firstName = nameParts[0] || "";
-    const lastName = nameParts.slice(1).join(" ") || firstName;
-    const { data: patient } = await (await getDb())
-      .from("patients")
-      .select("id")
-      .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
-      .limit(1)
-      .maybeSingle();
+    // Prefer an explicit patient id chosen by the user. The name lookup below is
+    // only a fallback for callers that have nothing better: matching on
+    // ilike(first_name)/ilike(last_name) links an arbitrary patient when two
+    // share a name.
+    let patientId = formData.patient_id ?? null;
+    if (!patientId) {
+      const nameParts = formData.patient_name.trim().split(" ");
+      const firstName = nameParts[0] || "";
+      const lastName = nameParts.slice(1).join(" ") || firstName;
+      const { data: patient } = await (await getDb())
+        .from("patients")
+        .select("id")
+        .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
+        .limit(1)
+        .maybeSingle();
+      patientId = patient?.id ?? null;
+    }
 
     const { data, error } = await (await getDb()).from("appointments").insert([
       {
         patient_name: formData.patient_name,
-        patient_id: patient?.id || null,
+        patient_id: patientId,
         appointment_date: formData.appointment_date,
         appointment_time,
         start_time: appointment_time,
@@ -585,7 +593,7 @@ export async function createInvoice(formData: {
         notes: formData.description || "",
         status: "pending",
         status_text: "pending",
-        date: new Date().toISOString().split("T")[0],
+        date: localDateKey(),
       },
     ]).select().single();
     if (error) throw new Error(error.message);
@@ -674,6 +682,20 @@ export async function checkInPatient(patientName: string, doctorName: string) {
     // (clinic_id, queue_date, token_number) now rejects the loser with 23505, so
     // retry with a freshly read max.
     const today = localDateKey();
+
+    // Link the queue row to today's appointment for this patient. Without it the
+    // queue entry and the schedule entry were two unrelated rows that only shared
+    // a name string, so "in consultation" never followed the appointment.
+    const { data: scheduledAppt } = await db
+      .from("appointments")
+      .select("id")
+      .eq("appointment_date", today)
+      .eq("patient_id", patientId)
+      .in("status", ["scheduled", "checked_in"])
+      .order("appointment_time", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
     let data: any = null;
     let lastError: any = null;
     for (let attempt = 0; attempt < 5 && !data; attempt++) {
@@ -689,6 +711,7 @@ export async function checkInPatient(patientName: string, doctorName: string) {
         {
           patient_name: patientName,
           patient_id: patientId,
+          appointment_id: scheduledAppt?.id ?? null,
           doctor_name: doctorName,
           token: String(tokenNumber),
           token_number: tokenNumber,
@@ -707,13 +730,19 @@ export async function checkInPatient(patientName: string, doctorName: string) {
     }
     if (!data) throw new Error(lastError?.message || "Could not allocate a queue token");
 
-    // Keep the matching appointment on today's schedule in sync
-    await db
-      .from("appointments")
-      .update({ status: "checked_in" })
-      .eq("patient_name", patientName)
-      .eq("appointment_date", localDateKey())
-      .eq("status", "scheduled");
+    // Keep the matching appointment on today's schedule in sync. Update by id
+    // when one was linked; the name-based fallback stays for check-ins that
+    // arrive before an appointment row exists.
+    if (scheduledAppt?.id) {
+      await db.from("appointments").update({ status: "checked_in" }).eq("id", scheduledAppt.id);
+    } else {
+      await db
+        .from("appointments")
+        .update({ status: "checked_in" })
+        .eq("patient_name", patientName)
+        .eq("appointment_date", localDateKey())
+        .eq("status", "scheduled");
+    }
 
     await logActivity(`Checked in patient: ${patientName} (Token #${data?.token_number})`);
     return data;
@@ -850,13 +879,42 @@ export async function saveSOAPNotes(formData: {
   return writeQuery(async () => {
     const db = await getDb();
     const today = localDateKey();
+    const status = formData.status ?? "draft";
+    const payload = { ...formData, diagnosis: formData.assessment, status };
 
-    const { data, error } = await db
+    // One open consultation per patient. Every save used to INSERT a new row, so
+    // pressing Save Draft twice left two identical drafts, and Save Draft
+    // followed by Complete left a stale draft next to the completed note. Update
+    // the patient's open draft when one exists (promoting it on Complete),
+    // otherwise insert.
+    const { data: openDraft } = await db
       .from("soap_notes")
-      .insert([{ ...formData, diagnosis: formData.assessment, status: formData.status ?? "draft" }])
-      .select()
-      .single();
-    if (error) throw new Error(error.message);
+      .select("id")
+      .eq("patient_id", formData.patient_id)
+      .eq("status", "draft")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    let data: any = null;
+    if (openDraft?.id) {
+      const { data: updated, error } = await db
+        .from("soap_notes")
+        .update(payload)
+        .eq("id", openDraft.id)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      data = updated;
+    } else {
+      const { data: inserted, error } = await db
+        .from("soap_notes")
+        .insert([payload])
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      data = inserted;
+    }
 
     // Update the patient's diagnosis and last_visit
     if (formData.assessment) {
@@ -963,7 +1021,7 @@ export async function getNotifications() {
   await requireStaff();
   return safeQuery(async () => {
     const db = await getDb();
-    const today = new Date().toISOString().split("T")[0];
+    const today = localDateKey();
 
     const [upcomingAppts, pendingLabs, allMeds] = await Promise.all([
       db.from("appointments").select("id, patient_name, appointment_time, doctor_name").eq("appointment_date", today).eq("status", "scheduled"),
@@ -1288,8 +1346,8 @@ export async function getRevenueReport() {
     // Get last 6 months data
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const start = d.toISOString().split("T")[0];
-      const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0).toISOString().split("T")[0];
+      const start = localDateKey(d);
+      const end = localDateKey(new Date(now.getFullYear(), now.getMonth() - i + 1, 0));
       promises.push(
         db.from("invoices").select("total, status_text, created_at")
           .gte("created_at", start).lte("created_at", end + "T23:59:59")
@@ -1346,7 +1404,7 @@ export async function getMonthlyStats() {
   return safeQuery(async () => {
     const db = await getDb();
     const now = new Date();
-    const startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1).toISOString().split("T")[0];
+    const startDate = localDateKey(new Date(now.getFullYear(), now.getMonth() - 5, 1));
     const [appointments, patients, labOrders, prescriptions] = await Promise.all([
       db.from("appointments").select("appointment_date, status").gte("appointment_date", startDate).order("appointment_date", { ascending: true }),
       db.from("patients").select("created_at").order("created_at", { ascending: false }),
@@ -1402,7 +1460,7 @@ export async function getDoctorAvailability() {
   await requireStaff();
   return safeQuery(async () => {
     const db = await getDb();
-    const today = new Date().toISOString().split("T")[0];
+    const today = localDateKey();
     const dayOfWeek = new Date().getDay();
     const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
     const todayName = dayNames[dayOfWeek];
@@ -1855,7 +1913,7 @@ export async function getScheduledReminderStats() {
 
     const [pending, sentToday, totalSent, config, logs] = await Promise.all([
       db.from("scheduled_reminders").select("id", { count: "exact", head: true }).eq("status", "pending"),
-      db.from("auto_reminder_logs").select("reminders_sent, processed_at").gte("processed_at", new Date().toISOString().split("T")[0] + "T00:00:00"),
+      db.from("auto_reminder_logs").select("reminders_sent, processed_at").gte("processed_at", localDateKey() + "T00:00:00"),
       db.from("scheduled_reminders").select("id", { count: "exact", head: true }).in("status", ["first_sent", "both_sent"]),
       db.from("auto_reminder_config").select("*").limit(1).single(),
       db.from("auto_reminder_logs").select("*").order("processed_at", { ascending: false }).limit(5),
