@@ -2,11 +2,12 @@
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { LoadError } from "@/components/load-error";
 import { Tabs } from "@/components/ui/tabs";
 import { formatDate, localDateKey } from "@/lib/utils";
 import { Bell, Calendar, CheckCircle2, Clock, Mail, Send, History, Stethoscope, AlertTriangle } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getAppointments, getAllActivityLogs, updateReminderServerAction } from "@/lib/queries";
 
@@ -80,6 +81,7 @@ export default function RemindersPage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [reminderLogs, setReminderLogs] = useState<ReminderLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
 
   // Reminder audit rows include both "Reminder sent …" and "Reminder NOT SENT …"
@@ -89,16 +91,24 @@ export default function RemindersPage() {
       setReminderLogs((logs as ReminderLog[]).filter(isReminderLog))
     );
 
-  useEffect(() => {
+  // A failed load used to fall through to the empty states ("No appointments
+  // today") while two appointments sat in the database. Track the failure so the
+  // page can say so and offer a retry instead of lying.
+  const loadAll = useCallback(() => {
+    setLoadError(false);
+    setLoading(true);
     Promise.all([
       getAppointments(),
       getAllActivityLogs(200),
     ]).then(([appts, logs]) => {
       setAppointments(appts as Appointment[]);
       setReminderLogs((logs as ReminderLog[]).filter(isReminderLog));
-      setLoading(false);
-    }).catch(() => setLoading(false));
+    }).catch(() => setLoadError(true)).finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
 
   const today = localDateKey();
   const upcoming = (appointments || []).filter(
@@ -203,7 +213,13 @@ export default function RemindersPage() {
           id: "today",
           label: "Today",
           badge: todayAppts.length || undefined,
-          content: (
+          content: loadError ? (
+            <Card>
+              <CardContent className="p-0">
+                <LoadError title="Could not load today's appointments" onRetry={loadAll} />
+              </CardContent>
+            </Card>
+          ) : (
             <Card>
               <CardContent className="p-0">
                 {todayAppts.length === 0 ? (

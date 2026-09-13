@@ -2,9 +2,10 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { LoadError } from "@/components/load-error";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { Activity, Calendar, HeartPulse, LineChart, Stethoscope, TrendingUp, Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getAppointments, getDashboardMetrics, getQueue, getRecentActivity, getPatients } from "@/lib/queries";
 
 interface Metric {
@@ -56,39 +57,45 @@ export default function DashboardPage() {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  // Local-time "today" (toISOString uses UTC and can be off by a day in IST).
+  const now = new Date();
+  const today =
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+  const load = useCallback(() => {
+    Promise.all([
+      getDashboardMetrics(),
+      getAppointments(today),
+      getQueue(),
+      getRecentActivity(),
+      getPatients(),
+    ]).then(([m, appts, q, acts]) => {
+      setMetrics([
+        { label: "Appointments Today", value: String(m.appointmentsToday), change: "today", icon: Calendar, trend: "up" },
+        { label: "Active Patients", value: String(m.totalPatients), change: "total registered", icon: Users, trend: "up" },
+        { label: "Revenue Today", value: formatCurrency(m.revenueToday), change: "collected today", icon: TrendingUp, trend: "up" },
+        { label: "Follow-Ups Due", value: String(m.followUpsDue), change: "scheduled", icon: Activity, trend: "down" },
+      ]);
+      setAppointments(appts);
+      setQueue(q as QueueItem[]);
+      setActivities(acts as ActivityItem[]);
+      setLoadError(false);
+      setLoading(false);
+    }).catch(() => {
+      // A failed load used to look identical to an empty clinic: the panels fell
+      // through to "No appointments today" and 0s. Keep the skeletons and say
+      // what happened instead.
+      setLoadError(true);
+    });
+  }, [today]);
 
   useEffect(() => {
-    // Local-time "today" (toISOString uses UTC and can be off by a day in IST).
-    const now = new Date();
-    const today =
-      `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-
-    const load = () => {
-      Promise.all([
-        getDashboardMetrics(),
-        getAppointments(today),
-        getQueue(),
-        getRecentActivity(),
-        getPatients(),
-      ]).then(([m, appts, q, acts]) => {
-        setMetrics([
-          { label: "Appointments Today", value: String(m.appointmentsToday), change: "today", icon: Calendar, trend: "up" },
-          { label: "Active Patients", value: String(m.totalPatients), change: "total registered", icon: Users, trend: "up" },
-          { label: "Revenue Today", value: formatCurrency(m.revenueToday), change: "collected today", icon: TrendingUp, trend: "up" },
-          { label: "Follow-Ups Due", value: String(m.followUpsDue), change: "scheduled", icon: Activity, trend: "down" },
-        ]);
-        setAppointments(appts);
-        setQueue(q as QueueItem[]);
-        setActivities(acts as ActivityItem[]);
-        setLoading(false);
-      }).catch(() => setLoading(false));
-    };
-
     load();
     // Auto-refresh every 30s so the dashboard reflects new data without a manual reload.
     const interval = setInterval(load, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [load]);
 
   const inProgress = queue.filter((q) => q.status === "in_consultation").length;
   const waiting = queue.filter((q) => q.status === "waiting" || q.status === "checked_in").length;
@@ -105,6 +112,18 @@ export default function DashboardPage() {
           <span className="text-xs text-secondary">{formatDate(new Date().toISOString())}</span>
         </div>
       </div>
+
+      {loadError && (
+        <Card>
+          <CardContent className="p-0">
+            <LoadError
+              title="Could not load the dashboard"
+              detail="The request failed, so the panels below are still placeholders — they are not showing an empty clinic. Retry to load the real numbers."
+              onRetry={load}
+            />
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {metrics.map((metric) => (

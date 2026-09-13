@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
+import { LoadError } from "@/components/load-error";
 import { Separator } from "@/components/ui/separator";
 import { formatDate } from "@/lib/utils";
 import {
@@ -125,6 +126,9 @@ export default function AppointmentsPage() {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  // Bumped by the retry button to re-run the day's load.
+  const [reloadToken, setReloadToken] = useState(0);
   const [showNewAppointment, setShowNewAppointment] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"week" | "month">("week");
@@ -166,15 +170,19 @@ export default function AppointmentsPage() {
 
   useEffect(() => {
     setLoading(true);
+    setLoadError(false);
     Promise.all([getAppointments(selectedDate), getQueue(), getDoctors(), getAppointmentStats()])
       .then(([appts, q, docs, s]) => {
         setAppointments(appts as Appointment[]);
         setQueue(q as QueueItem[]);
         setDoctors(docs as Doctor[]);
         setStats(s);
-        setLoading(false);
-      }).catch(() => setLoading(false));
-  }, [selectedDate]);
+      })
+      // A failed load used to render as "No appointments scheduled for this
+      // date" - indistinguishable from a genuinely free day.
+      .catch(() => setLoadError(true))
+      .finally(() => setLoading(false));
+  }, [selectedDate, reloadToken]);
 
   // Patient list for the appointment picker. Scheduling used to take a free-text
   // name and resolve it with an ilike match, which links the wrong record when
@@ -409,7 +417,13 @@ export default function AppointmentsPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            {loading ? (
+            {loadError ? (
+              <LoadError
+                title="Could not load this day"
+                detail="The request failed, so the list below is not an empty day. Retry to load the real schedule."
+                onRetry={() => setReloadToken((n) => n + 1)}
+              />
+            ) : loading ? (
               <div className="p-6 space-y-4">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="flex items-center gap-4">
