@@ -686,15 +686,22 @@ export async function checkInPatient(patientName: string, doctorName: string) {
     // Link the queue row to today's appointment for this patient. Without it the
     // queue entry and the schedule entry were two unrelated rows that only shared
     // a name string, so "in consultation" never followed the appointment.
-    const { data: scheduledAppt } = await db
+    // A patient can hold several appointments in a day, so pick the one the
+    // kiosk actually checked them in for: same doctor first, then the one still
+    // waiting (scheduled) over one already marked checked_in, then earliest.
+    const { data: todaysAppts } = await db
       .from("appointments")
-      .select("id")
+      .select("id, doctor_name, status, appointment_time")
       .eq("appointment_date", today)
       .eq("patient_id", patientId)
       .in("status", ["scheduled", "checked_in"])
-      .order("appointment_time", { ascending: true })
-      .limit(1)
-      .maybeSingle();
+      .order("appointment_time", { ascending: true });
+
+    const scheduledAppt = (todaysAppts || []).slice().sort((a: any, b: any) => {
+      const doctorMatch = (x: any) => (x.doctor_name === doctorName ? 0 : 1);
+      const waiting = (x: any) => (x.status === "scheduled" ? 0 : 1);
+      return doctorMatch(a) - doctorMatch(b) || waiting(a) - waiting(b);
+    })[0];
 
     let data: any = null;
     let lastError: any = null;
@@ -912,8 +919,37 @@ export async function saveSOAPNotes(formData: {
         .insert([payload])
         .select()
         .single();
-      if (error) throw new Error(error.message);
-      data = inserted;
+      if (error) {
+        // soap_notes_one_open_draft_per_patient (migration 00023): another save
+        // created the draft between our select and this insert. Fold into it
+        // instead of failing the save.
+        if (error.code === "23505") {
+          const { data: raced } = await db
+            .from("soap_notes")
+            .select("id")
+            .eq("patient_id", formData.patient_id)
+            .eq("status", "draft")
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (raced?.id) {
+            const { data: folded, error: foldError } = await db
+              .from("soap_notes")
+              .update(payload)
+              .eq("id", raced.id)
+              .select()
+              .single();
+            if (foldError) throw new Error(foldError.message);
+            data = folded;
+          } else {
+            throw new Error(error.message);
+          }
+        } else {
+          throw new Error(error.message);
+        }
+      } else {
+        data = inserted;
+      }
     }
 
     // Update the patient's diagnosis and last_visit
