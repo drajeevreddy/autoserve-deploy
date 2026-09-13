@@ -1,10 +1,11 @@
 "use client";
 
 import { Avatar } from "@/components/ui/avatar";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { useSidebarStore } from "@/stores/app-store";
-import { Bell, Command, Menu, Search, Calendar, FlaskConical, Pill, Moon, Sun } from "lucide-react";
-import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { Bell, Command, Menu, Search, Calendar, FlaskConical, Pill, LogOut, Moon, Sun } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getNotifications, getProfileByUserId } from "@/lib/queries";
 import { useTheme } from "@/components/providers/theme-provider";
 import { useAuth } from "@/hooks/use-auth";
@@ -25,13 +26,16 @@ const breadcrumbMap: Record<string, string> = {
 
 export function Header() {
   const pathname = usePathname();
+  const router = useRouter();
   const { toggleMobile } = useSidebarStore();
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
+  const [searchQuery, setSearchQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profile, setProfile] = useState<{ full_name?: string; role?: string }>({});
   const [notifs, setNotifs] = useState<any>({ appointmentsToday: 0, pendingLabs: 0, lowStockItems: 0, appointments: [], labOrders: [], lowStockMeds: [] });
   const notifRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     getNotifications().then(setNotifs).catch(() => {});
@@ -54,6 +58,27 @@ export function Header() {
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
   }, []);
+
+  // ⌘K / Ctrl+K focuses the global search — the kbd hint below advertises this.
+  useEffect(() => {
+    const handleShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", handleShortcut);
+    return () => document.removeEventListener("keydown", handleShortcut);
+  }, []);
+
+  // Patients is the honest scope for global search: it navigates to the
+  // patients list with ?q=, which prefills the list's own client-side search.
+  const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const query = searchQuery.trim();
+    if (!query) return;
+    router.push(`/patients?q=${encodeURIComponent(query)}`);
+  };
 
   const { theme, toggleTheme } = useTheme();
   const totalNotifs = notifs.appointmentsToday + notifs.pendingLabs + notifs.lowStockItems;
@@ -78,26 +103,32 @@ export function Header() {
 
       <div className="flex items-center gap-2 px-4">
         {/* Search */}
-        <div
-          className={cn(
-            "relative flex h-8 w-64 items-center rounded-lg border transition-colors",
-            searchFocused
-              ? "border-primary"
-              : "border-border hover:border-secondary"
-          )}
-        >
-          <Search className="ml-2.5 h-3.5 w-3.5 text-secondary" />
-          <input
-            type="text"
-            placeholder="Search patients, appointments..."
-            className="h-full w-full border-0 bg-transparent px-2 text-sm placeholder:text-secondary/60 focus:outline-none"
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-          />
-          <kbd className="mr-2 hidden items-center gap-0.5 rounded border border-border bg-hover px-1.5 py-0.5 text-[10px] text-secondary sm:flex">
-            <Command className="h-2.5 w-2.5" />K
-          </kbd>
-        </div>
+        <form onSubmit={handleSearchSubmit} role="search">
+          <div
+            className={cn(
+              "relative flex h-8 w-64 items-center rounded-lg border transition-colors",
+              searchFocused
+                ? "border-primary"
+                : "border-border hover:border-secondary"
+            )}
+          >
+            <Search className="ml-2.5 h-3.5 w-3.5 text-secondary" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              placeholder="Search patients..."
+              aria-label="Search patients"
+              className="h-full w-full border-0 bg-transparent px-2 text-sm placeholder:text-secondary/60 focus:outline-none"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+            />
+            <kbd className="mr-2 hidden items-center gap-0.5 rounded border border-border bg-hover px-1.5 py-0.5 text-[10px] text-secondary sm:flex">
+              <Command className="h-2.5 w-2.5" />K
+            </kbd>
+          </div>
+        </form>
 
         {/* Dark mode toggle */}
         <button onClick={toggleTheme}
@@ -181,13 +212,34 @@ export function Header() {
         </div>
 
         {/* User avatar */}
-        <button className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-hover">
-          <Avatar name={profile.full_name || user?.email || "User"} size="sm" />
-          <div className="hidden text-left sm:block">
-            <p className="text-xs font-medium text-primary">{profile.full_name || user?.email || "User"}</p>
-            <p className="text-[10px] text-secondary capitalize">{profile.role || "Staff"}</p>
+        <DropdownMenu
+          align="end"
+          className="w-56"
+          trigger={
+            <button className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-hover">
+              <Avatar name={profile.full_name || user?.email || "User"} size="sm" />
+              <div className="hidden text-left sm:block">
+                <p className="text-xs font-medium text-primary">{profile.full_name || user?.email || "User"}</p>
+                <p className="text-[10px] text-secondary capitalize">{profile.role || "Staff"}</p>
+              </div>
+            </button>
+          }
+        >
+          <div className="px-2.5 py-2">
+            <p className="truncate text-sm font-medium text-primary">
+              {profile.full_name || user?.email || "User"}
+            </p>
+            {user?.email && (
+              <p className="truncate text-xs text-secondary">{user.email}</p>
+            )}
+            <p className="mt-1 text-[10px] capitalize text-secondary">{profile.role || "Staff"}</p>
           </div>
-        </button>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={signOut} destructive>
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </DropdownMenuItem>
+        </DropdownMenu>
       </div>
     </header>
   );

@@ -41,6 +41,8 @@ export default function PharmacyPage() {
   // Form state
   const [formName, setFormName] = useState("");
   const [formGeneric, setFormGeneric] = useState("");
+  const [formDosageForm, setFormDosageForm] = useState("tablet");
+  const [formStrength, setFormStrength] = useState("");
   const [formCategory, setFormCategory] = useState("tablet");
   const [formManufacturer, setFormManufacturer] = useState("");
   const [formUnit, setFormUnit] = useState("tablet");
@@ -89,6 +91,8 @@ export default function PharmacyPage() {
     setEditTarget(null);
     setFormName("");
     setFormGeneric("");
+    setFormDosageForm("tablet");
+    setFormStrength("");
     setFormCategory("tablet");
     setFormManufacturer("");
     setFormUnit("tablet");
@@ -108,6 +112,9 @@ export default function PharmacyPage() {
         generic_name: formGeneric || undefined,
         category: formCategory,
         manufacturer: formManufacturer || undefined,
+        // Required by the table (migration 00022); the form now collects both.
+        dosage_form: formDosageForm,
+        strength: formStrength.trim() || "-",
         unit: formUnit,
         stock_quantity: parseInt(formStock) || 0,
         reorder_level: parseInt(formReorder) || 10,
@@ -364,6 +371,20 @@ export default function PharmacyPage() {
             <div className="border-t border-border pt-3">
               <p className="text-xs font-medium text-secondary mb-3">Stock & Pricing</p>
               <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-primary mb-1.5">Dosage Form</label>
+                  <select
+                    value={formDosageForm}
+                    onChange={(e) => setFormDosageForm(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    {["tablet", "capsule", "syrup", "injection", "cream", "drops", "inhaler"].map((f) => (
+                      <option key={f} value={f}>{f.charAt(0).toUpperCase() + f.slice(1)}</option>
+                    ))}
+                  </select>
+                </div>
+                <Input label="Strength" placeholder="e.g. 500mg"
+                  value={formStrength} onChange={(e) => setFormStrength(e.target.value)} />
                 <Input label="Stock Quantity" type="number" placeholder="0"
                   value={formStock} onChange={(e) => setFormStock(e.target.value)} />
                 <Input label="Reorder Level" type="number" placeholder="10"

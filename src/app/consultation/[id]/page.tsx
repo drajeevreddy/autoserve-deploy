@@ -5,7 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { calculateAge, calculateBMI } from "@/lib/utils";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@/hooks/use-auth";
 import {
   Activity,
   ClipboardList,
@@ -22,7 +23,16 @@ import {
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
-import { getPatientById, saveSOAPNotes, getMedicines, getLabTests, getConsultationHistory } from "@/lib/queries";
+import {
+  getPatientById,
+  saveSOAPNotes,
+  createLabOrder,
+  createPrescription,
+  getMedicines,
+  getLabTests,
+  getConsultationHistory,
+  getProfileByUserId,
+} from "@/lib/queries";
 
 interface Patient {
   id: string;
@@ -67,6 +77,7 @@ const frequencyOptions = ["Once daily", "Twice daily", "Three times daily", "Bef
 export default function ConsultationWorkspace() {
   const params = useParams();
   const patientId = params.id as string;
+  const { user } = useAuth();
   const [patient, setPatient] = useState<Patient | null>(null);
   const [loading, setLoading] = useState(true);
   const [subjective, setSubjective] = useState("");
@@ -74,6 +85,12 @@ export default function ConsultationWorkspace() {
   const [assessment, setAssessment] = useState("");
   const [plan, setPlan] = useState("");
   const [saving, setSaving] = useState(false);
+  // Guards against a second submission landing before `saving` re-renders the
+  // buttons — without it a double click on Complete can duplicate orders.
+  const submittingRef = useRef(false);
+  // Selected lab tests, keyed by test id so the name is available for the order.
+  const [selectedLabTests, setSelectedLabTests] = useState<Record<string, string>>({});
+  const [doctorName, setDoctorName] = useState("");
   const [medicines, setMedicines] = useState<MedicineEntry[]>([
     { name: "", isCustom: false, dosage: "", frequency: "", duration: "" },
   ]);
@@ -116,6 +133,23 @@ export default function ConsultationWorkspace() {
       setHistoryLoading(false);
     }).catch(() => setHistoryLoading(false));
   }, [patientId]);
+
+  // Resolve the signed-in doctor's name so lab orders record who ordered them.
+  useEffect(() => {
+    if (!user?.id) return;
+    getProfileByUserId(user.id).then((data) => {
+      if (data?.full_name) setDoctorName(data.full_name);
+    }).catch(() => {});
+  }, [user]);
+
+  const refreshHistory = async () => {
+    try {
+      const data = await getConsultationHistory(patientId);
+      setHistory(data as ConsultationRecord[]);
+    } catch {
+      // History is non-critical; a stale list must not fail the save.
+    }
+  };
 
   const allMedicineOptions = [...dbMedicines, ...customMedicineNames.map((n) => `${n} ★`), "Other (Custom)"];
 
@@ -169,10 +203,26 @@ export default function ConsultationWorkspace() {
     return v;
   };
 
+  const toggleLabTest = (id: string, name: string) => {
+    setSelectedLabTests((prev) => {
+      const next = { ...prev };
+      if (next[id]) delete next[id];
+      else next[id] = name;
+      return next;
+    });
+  };
+
   const handleSave = async () => {
-    collectCustomNames();
+    if (submittingRef.current) return;
+    if (!patientId) {
+      toast.error("Patient not loaded — nothing was saved");
+      return;
+    }
+    submittingRef.current = true;
     setSaving(true);
+    collectCustomNames();
     try {
+      // A draft is not a clinical order: only the SOAP note is written.
       await saveSOAPNotes({
         patient_id: patientId,
         subjective,
@@ -180,19 +230,34 @@ export default function ConsultationWorkspace() {
         assessment,
         plan,
         vitals: buildVitalsPayload(),
+        status: "draft",
       });
-      toast.success("SOAP notes saved successfully");
+      await refreshHistory();
+      toast.success("Draft saved — no lab orders or prescriptions created");
     } catch (err: any) {
-      toast.error(err.message || "Failed to save");
+      toast.error(err.message || "Failed to save draft");
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
 
   const handleComplete = async () => {
-    collectCustomNames();
+    if (submittingRef.current) return;
+    if (!patientId || !patient) {
+      toast.error("Patient not loaded — nothing was saved");
+      return;
+    }
+    submittingRef.current = true;
     setSaving(true);
+    collectCustomNames();
+
+    const patientName = `${patient.first_name} ${patient.last_name}`.trim();
+    const selected = labTests.filter((test) => selectedLabTests[test.id]);
+    const filledMedicines = medicines.filter((m) => m.name.trim());
+
     try {
+      // 1. The note itself must land before any order is created.
       await saveSOAPNotes({
         patient_id: patientId,
         subjective,
@@ -200,13 +265,65 @@ export default function ConsultationWorkspace() {
         assessment,
         plan,
         vitals: buildVitalsPayload(),
+        status: "completed",
       });
-      toast.success("Consultation completed — notes and vitals saved");
     } catch (err: any) {
-      toast.error(err.message || "Failed to complete consultation");
-    } finally {
+      toast.error(err.message || "Failed to complete consultation — notes were not saved");
+      submittingRef.current = false;
       setSaving(false);
+      return;
     }
+
+    // 2. Lab orders + prescription. Collected individually so a partial failure
+    //    is reported specifically instead of as a blanket success.
+    const failures: string[] = [];
+    for (const test of selected) {
+      try {
+        await createLabOrder({
+          patient_name: patientName,
+          patient_id: patientId,
+          test_name: test.name,
+          priority: "routine",
+          doctor_name: doctorName || undefined,
+        });
+      } catch {
+        failures.push(`lab order "${test.name}"`);
+      }
+    }
+    if (filledMedicines.length > 0) {
+      try {
+        await createPrescription({
+          patient_name: patientName,
+          patient_id: patientId,
+          diagnosis: assessment || undefined,
+          medicines: filledMedicines.map((m) => ({
+            name: m.isCustom ? m.name : m.name.replace(" ★", ""),
+            dosage: m.dosage,
+            frequency: m.frequency,
+            duration: m.duration,
+            instructions: "",
+          })),
+        });
+      } catch {
+        failures.push("prescription");
+      }
+    }
+
+    await refreshHistory();
+
+    if (failures.length > 0) {
+      toast.error(`Consultation notes saved, but these failed to save: ${failures.join(", ")}`);
+    } else {
+      const parts: string[] = [];
+      if (selected.length > 0) parts.push(`${selected.length} lab order${selected.length === 1 ? "" : "s"}`);
+      if (filledMedicines.length > 0) {
+        parts.push(`1 prescription with ${filledMedicines.length} medicine${filledMedicines.length === 1 ? "" : "s"}`);
+      }
+      toast.success(parts.length > 0 ? `Consultation completed — ${parts.join(" and ")} created` : "Consultation completed — notes saved");
+    }
+
+    submittingRef.current = false;
+    setSaving(false);
   };
 
   if (loading) {
@@ -242,6 +359,13 @@ export default function ConsultationWorkspace() {
   const p = patient;
   const age = calculateAge(p.date_of_birth);
   const bmi = p.weight_kg && p.height_cm ? calculateBMI(p.weight_kg, p.height_cm) : "--";
+  const selectedCount = Object.keys(selectedLabTests).length;
+  const filledMedicineCount = medicines.filter((m) => m.name.trim()).length;
+  const completionSummary = `${selectedCount} lab order${selectedCount === 1 ? "" : "s"}, ${
+    filledMedicineCount > 0
+      ? `1 prescription with ${filledMedicineCount} medicine${filledMedicineCount === 1 ? "" : "s"}`
+      : "no prescription"
+  }`;
 
   return (
     <div className="flex h-[calc(100vh-5rem)] -mx-8 -mb-6 overflow-hidden">
@@ -352,6 +476,9 @@ export default function ConsultationWorkspace() {
             <Button variant="outline" size="sm" onClick={handleSave} disabled={saving} loading={saving}>
               <Save className="h-3.5 w-3.5" /> Save Draft
             </Button>
+            <span className="text-[11px] text-secondary whitespace-nowrap" title="What Complete will create">
+              {completionSummary}
+            </span>
             <Button size="sm" onClick={handleComplete} disabled={saving} loading={saving}>
               <Send className="h-3.5 w-3.5" /> Complete
             </Button>
@@ -525,7 +652,12 @@ export default function ConsultationWorkspace() {
           <p className="text-[11px] font-medium uppercase tracking-wider text-secondary">Lab Orders</p>
           {labTests.length > 0 ? labTests.slice(0, 10).map((test) => (
             <label key={test.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-hover cursor-pointer">
-              <input type="checkbox" className="rounded border-border text-accent" />
+              <input
+                type="checkbox"
+                className="rounded border-border text-accent"
+                checked={Boolean(selectedLabTests[test.id])}
+                onChange={() => toggleLabTest(test.id, test.name)}
+              />
               <span className="text-xs text-primary">{test.name}</span>
             </label>
           )) : <p className="text-xs text-secondary px-2 py-1">No lab tests configured</p>}

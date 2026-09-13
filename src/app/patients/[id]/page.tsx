@@ -33,9 +33,10 @@ import {
   Link2,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { getPatientById, getPatientDocuments, getPatientAllergies, getPatientInvoices, getPatientTimeline, updatePatient, linkPatientPortalAccount, unlinkPatientPortalAccount } from "@/lib/queries";
+import { getPatientById, getPatientDocuments, getPatientAllergies, getPatientInvoices, getPatientTimeline, updatePatient, linkPatientPortalAccount, unlinkPatientPortalAccount, uploadPatientDocument, deletePatientDocument, addPatientAllergy, deletePatientAllergy } from "@/lib/queries";
+import { createClient } from "@/lib/supabase/client";
 import { useParams } from "next/navigation";
 
 interface Patient {
@@ -67,9 +68,23 @@ interface Document {
   id: string;
   name: string;
   created_at: string;
-  size: string;
-  type: string;
-  file_url: string;
+  file_name: string | null;
+  file_size: number | null;
+  file_type: string | null;
+  category: string | null;
+  storage_path: string | null;
+  description: string | null;
+}
+
+// Patient documents live in the private `patient_documents` bucket, so they are
+// never publicly addressable: downloads go through a short-lived signed URL.
+const PATIENT_DOCUMENTS_BUCKET = "patient_documents";
+
+function formatFileSize(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface Allergy {
@@ -103,6 +118,22 @@ export default function PatientDetailPage() {
   const [editSaving, setEditSaving] = useState(false);
   const [portalEmail, setPortalEmail] = useState("");
   const [portalSaving, setPortalSaving] = useState(false);
+
+  // Upload dialog state
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docName, setDocName] = useState("");
+  const [docCategory, setDocCategory] = useState("lab_report");
+  const [docDescription, setDocDescription] = useState("");
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Add-allergy dialog state
+  const [newAllergen, setNewAllergen] = useState("");
+  const [newSeverity, setNewSeverity] = useState<"mild" | "moderate" | "severe">("mild");
+  const [newReaction, setNewReaction] = useState("");
+  const [savingAllergy, setSavingAllergy] = useState(false);
+  const [deletingAllergyId, setDeletingAllergyId] = useState<string | null>(null);
 
   // Portal access is an explicit administrator action, never an email match.
   const handleLinkPortal = async () => {
@@ -191,14 +222,150 @@ export default function PatientDetailPage() {
   const age = calculateAge(p.date_of_birth);
   const bmi = p.weight_kg && p.height_cm ? calculateBMI(p.weight_kg, p.height_cm) : "--";
 
-  const handleDocumentUpload = () => {
-    toast.success("Document uploaded successfully!");
-    setShowUpload(false);
+  const refreshDocuments = async () => {
+    if (!patientId) return;
+    try {
+      const docs = await getPatientDocuments(patientId);
+      setDocuments(docs as Document[]);
+    } catch (e: any) {
+      toast.error(e?.message || "Could not refresh documents");
+    }
   };
 
-  const handleDeleteDocument = (name: string) => {
-    setDocuments(documents.filter(d => d.name !== name));
-    toast.success("Document removed");
+  const refreshAllergies = async () => {
+    if (!patientId) return;
+    try {
+      const rows = await getPatientAllergies(patientId);
+      setAllergies(rows as Allergy[]);
+    } catch (e: any) {
+      toast.error(e?.message || "Could not refresh allergies");
+    }
+  };
+
+  const handleDocumentUpload = async () => {
+    if (!docFile) {
+      toast.error("Please select a file to upload");
+      return;
+    }
+    if (!docName.trim()) {
+      toast.error("Please provide a document name");
+      return;
+    }
+    setUploadingDoc(true);
+    // Storage RLS resolves the first path segment as the patient id, so the
+    // object must be stored at "<patientId>/<timestamp>-<filename>".
+    const storagePath = `${patientId}/${Date.now()}-${docFile.name.replace(/[^\w.-]+/g, "_")}`;
+    try {
+      const supabase = createClient();
+      const { error: uploadError } = await supabase.storage
+        .from(PATIENT_DOCUMENTS_BUCKET)
+        .upload(storagePath, docFile);
+      if (uploadError) throw uploadError;
+
+      try {
+        await uploadPatientDocument({
+          patient_id: patientId,
+          name: docName.trim(),
+          file_name: docFile.name,
+          file_size: docFile.size,
+          file_type: docFile.type || "application/octet-stream",
+          category: docCategory,
+          storage_path: storagePath,
+          description: docDescription.trim() || undefined,
+        });
+      } catch (dbError) {
+        // Don't leave an orphaned object behind if the row insert fails.
+        try {
+          await supabase.storage.from(PATIENT_DOCUMENTS_BUCKET).remove([storagePath]);
+        } catch {}
+        throw dbError;
+      }
+
+      toast.success("Document uploaded successfully!");
+      setShowUpload(false);
+      setDocName("");
+      setDocDescription("");
+      setDocFile(null);
+      await refreshDocuments();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to upload document");
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const handleDeleteDocument = async (doc: Document) => {
+    if (!window.confirm(`Delete "${doc.name}"? The file will be permanently removed.`)) return;
+    try {
+      const supabase = createClient();
+      if (doc.storage_path) {
+        const { error: storageError } = await supabase.storage
+          .from(PATIENT_DOCUMENTS_BUCKET)
+          .remove([doc.storage_path]);
+        if (storageError) throw storageError;
+      }
+      await deletePatientDocument(doc.id);
+      toast.success("Document removed");
+      await refreshDocuments();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete document");
+    }
+  };
+
+  const handleDownloadDocument = async (doc: Document) => {
+    try {
+      if (!doc.storage_path) throw new Error("This document has no stored file");
+      const supabase = createClient();
+      // The bucket is private, so a time-limited signed URL is required.
+      const { data, error } = await supabase.storage
+        .from(PATIENT_DOCUMENTS_BUCKET)
+        .createSignedUrl(doc.storage_path, 60);
+      if (error) throw error;
+      if (!data?.signedUrl) throw new Error("Could not create a download link");
+      window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to download document");
+    }
+  };
+
+  const handleAddAllergy = async () => {
+    if (!newAllergen.trim()) {
+      toast.error("Allergen is required");
+      return;
+    }
+    setSavingAllergy(true);
+    try {
+      await addPatientAllergy({
+        patient_id: patientId,
+        allergen: newAllergen.trim(),
+        severity: newSeverity,
+        reaction: newReaction.trim() || undefined,
+      });
+      toast.success("Allergy added");
+      setShowAddAllergy(false);
+      setNewAllergen("");
+      setNewReaction("");
+      setNewSeverity("mild");
+      await refreshAllergies();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to add allergy");
+    } finally {
+      setSavingAllergy(false);
+    }
+  };
+
+  const handleDeleteAllergy = async (allergy: Allergy) => {
+    if (!window.confirm(`Remove the allergy "${allergy.allergen}"?`)) return;
+    setDeletingAllergyId(allergy.id);
+    try {
+      await deletePatientAllergy(allergy.id);
+      toast.success("Allergy removed");
+      await refreshAllergies();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to remove allergy");
+    } finally {
+      setDeletingAllergyId(null);
+    }
   };
 
   const openEdit = () => {
@@ -344,22 +511,24 @@ export default function PatientDetailPage() {
             content: (
               <div className="space-y-3">
                 {documents.length > 0 ? (
-                  documents.map((doc, i) => (
-                    <div key={doc.id || i} className="flex items-center justify-between rounded-lg border border-border p-3 hover:bg-hover/50">
+                  documents.map((doc) => (
+                    <div key={doc.id} className="flex items-center justify-between rounded-lg border border-border p-3 hover:bg-hover/50">
                       <div className="flex items-center gap-3">
                         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-light">
                           <FileText className="h-4 w-4 text-accent" />
                         </div>
                         <div>
                           <p className="text-sm font-medium text-primary">{doc.name}</p>
-                          <p className="text-xs text-secondary">{doc.type} &middot; {doc.size} &middot; {formatDate(doc.created_at)}</p>
+                          <p className="text-xs text-secondary">
+                            {doc.category || doc.file_type || "Document"} &middot; {formatFileSize(doc.file_size)} &middot; {formatDate(doc.created_at)}
+                          </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-1">
-                        <button className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary hover:bg-hover" title="Download">
+                        <button onClick={() => handleDownloadDocument(doc)} className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary hover:bg-hover" title="Download">
                           <Download className="h-4 w-4" />
                         </button>
-                        <button onClick={() => handleDeleteDocument(doc.name)} className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary hover:bg-error/10 hover:text-error" title="Delete">
+                        <button onClick={() => handleDeleteDocument(doc)} className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary hover:bg-error/10 hover:text-error" title="Delete">
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
@@ -386,13 +555,23 @@ export default function PatientDetailPage() {
             content: (
               <div className="space-y-3">
                 {allergies.length > 0 ? (
-                  allergies.map((a, i) => (
-                    <div key={a.id || i} className="flex items-center justify-between rounded-lg border border-border p-3">
+                  allergies.map((a) => (
+                    <div key={a.id} className="flex items-center justify-between rounded-lg border border-border p-3">
                       <div>
                         <p className="text-sm font-medium text-primary">{a.allergen}</p>
-                        <p className="text-xs text-secondary">Reaction: {a.reaction}</p>
+                        <p className="text-xs text-secondary">Reaction: {a.reaction || "—"}</p>
                       </div>
-                      <Badge variant={a.severity === "severe" ? "error" : a.severity === "moderate" ? "warning" : "primary"}>{a.severity}</Badge>
+                      <div className="flex items-center gap-1">
+                        <Badge variant={a.severity === "severe" ? "error" : a.severity === "moderate" ? "warning" : "primary"}>{a.severity}</Badge>
+                        <button
+                          onClick={() => handleDeleteAllergy(a)}
+                          disabled={deletingAllergyId === a.id}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary hover:bg-error/10 hover:text-error disabled:opacity-50"
+                          title="Remove allergy"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   ))
                 ) : (
@@ -556,42 +735,115 @@ export default function PatientDetailPage() {
       <Dialog open={showUpload} onClose={() => setShowUpload(false)} title="Upload Document" description="Upload a document to this patient's records">
         <DialogContent>
           <div className="space-y-4">
-            <div className="flex items-center justify-center rounded-lg border border-dashed border-border p-8 cursor-pointer hover:bg-hover/50 transition-colors">
-              <div className="text-center">
-                <Upload className="mx-auto h-8 w-8 text-secondary" />
-                <p className="mt-2 text-sm text-primary font-medium">Click to upload</p>
-                <p className="text-xs text-secondary mt-1">PDF, JPG, PNG up to 10MB</p>
+            <Input
+              label="Document Name"
+              placeholder="e.g. Blood Report - March 2026"
+              value={docName}
+              onChange={(e) => setDocName(e.target.value)}
+            />
+            <div>
+              <label className="block text-sm font-medium text-primary mb-1.5">Category</label>
+              <select
+                value={docCategory}
+                onChange={(e) => setDocCategory(e.target.value)}
+                className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                <option value="lab_report">Lab Report</option>
+                <option value="prescription">Prescription</option>
+                <option value="consent">Consent Form</option>
+                <option value="other">Other Document</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-primary mb-1.5">File</label>
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  const dropped = e.dataTransfer.files?.[0];
+                  if (dropped) setDocFile(dropped);
+                }}
+                className={`flex items-center justify-center rounded-lg border border-dashed p-8 cursor-pointer transition-colors ${
+                  dragActive ? "border-accent bg-accent-light/30" : "border-border hover:bg-hover/50"
+                }`}
+              >
+                <div className="text-center">
+                  {docFile ? (
+                    <>
+                      <FileText className="mx-auto h-8 w-8 text-accent" />
+                      <p className="mt-2 text-sm text-primary font-medium break-all">{docFile.name}</p>
+                      <p className="text-xs text-secondary mt-1">{formatFileSize(docFile.size)}</p>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="mx-auto h-8 w-8 text-secondary" />
+                      <p className="mt-2 text-sm text-primary font-medium">Click to upload</p>
+                      <p className="text-xs text-secondary mt-1">PDF, JPG, PNG up to 10MB</p>
+                    </>
+                  )}
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                  onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                />
               </div>
             </div>
-            <select className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm">
-              <option value="lab_report">Lab Report</option>
-              <option value="prescription">Prescription</option>
-              <option value="consent">Consent Form</option>
-              <option value="other">Other Document</option>
-            </select>
+            <Input
+              label="Description (optional)"
+              placeholder="Add a note about this document"
+              value={docDescription}
+              onChange={(e) => setDocDescription(e.target.value)}
+            />
           </div>
         </DialogContent>
         <DialogFooter>
-          <Button variant="outline" onClick={() => setShowUpload(false)}>Cancel</Button>
-          <Button onClick={handleDocumentUpload}>Upload</Button>
+          <Button variant="outline" onClick={() => { setShowUpload(false); setDocFile(null); }} disabled={uploadingDoc}>Cancel</Button>
+          <Button onClick={handleDocumentUpload} disabled={uploadingDoc || !docFile} loading={uploadingDoc}>
+            {uploadingDoc ? "Uploading..." : "Upload"}
+          </Button>
         </DialogFooter>
       </Dialog>
 
       <Dialog open={showAddAllergy} onClose={() => setShowAddAllergy(false)} title="Add Allergy" description="Record a new allergy for this patient">
         <DialogContent>
           <div className="space-y-4">
-            <Input label="Allergen" placeholder="e.g. Penicillin" />
-            <select className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm">
-              <option value="mild">Mild</option>
-              <option value="moderate">Moderate</option>
-              <option value="severe">Severe</option>
-            </select>
-            <Input label="Reaction" placeholder="e.g. Skin rash, anaphylaxis" />
+            <Input
+              label="Allergen"
+              placeholder="e.g. Penicillin"
+              value={newAllergen}
+              onChange={(e) => setNewAllergen(e.target.value)}
+            />
+            <div>
+              <label className="block text-sm font-medium text-primary mb-1.5">Severity</label>
+              <select
+                value={newSeverity}
+                onChange={(e) => setNewSeverity(e.target.value as "mild" | "moderate" | "severe")}
+                className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                <option value="mild">Mild</option>
+                <option value="moderate">Moderate</option>
+                <option value="severe">Severe</option>
+              </select>
+            </div>
+            <Input
+              label="Reaction"
+              placeholder="e.g. Skin rash, anaphylaxis"
+              value={newReaction}
+              onChange={(e) => setNewReaction(e.target.value)}
+            />
           </div>
         </DialogContent>
         <DialogFooter>
-          <Button variant="outline" onClick={() => setShowAddAllergy(false)}>Cancel</Button>
-          <Button onClick={() => { toast.success("Allergy added"); setShowAddAllergy(false); }}>Add Allergy</Button>
+          <Button variant="outline" onClick={() => setShowAddAllergy(false)} disabled={savingAllergy}>Cancel</Button>
+          <Button onClick={handleAddAllergy} disabled={savingAllergy || !newAllergen.trim()} loading={savingAllergy}>
+            {savingAllergy ? "Saving..." : "Add Allergy"}
+          </Button>
         </DialogFooter>
       </Dialog>
 

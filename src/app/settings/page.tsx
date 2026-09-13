@@ -7,10 +7,10 @@ import { Input } from "@/components/ui/input";
 
 import { Tabs } from "@/components/ui/tabs";
 import { useSearchParams } from "next/navigation";
-import { UserPlus, Trash2, Stethoscope, Bell, Calendar, Clock, CheckCircle2, Mail, Smartphone, Zap, RefreshCw, History, Activity } from "lucide-react";
+import { UserPlus, Trash2, Stethoscope, Bell, Calendar, Clock, CheckCircle2, Zap, RefreshCw, History, Activity } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { getDoctors, addDoctor, removeDoctor, getAppointments, getAutoReminderConfig, saveAutoReminderConfig, getScheduledReminderStats, processScheduledReminders, getClinicSettings, updateClinicSettings } from "@/lib/queries";
+import { getDoctors, addDoctor, removeDoctor, getAppointments, getAutoReminderConfig, saveAutoReminderConfig, getScheduledReminderStats, processScheduledReminders, getClinicSettings, updateClinicSettings, sendAppointmentReminder } from "@/lib/queries";
 
 interface Doctor {
   id: string;
@@ -23,6 +23,51 @@ function formatDate(d: string | null | undefined) {
   if (!d) return "--";
   const date = new Date(d);
   return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+// Clinic working hours are stored as jsonb in clinic_settings.working_hours.
+const WORKING_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+type WorkingHours = Record<string, { open: string; close: string }>;
+
+const DEFAULT_WORKING_HOURS: WorkingHours = WORKING_DAYS.reduce<WorkingHours>((acc, day) => {
+  acc[day] = { open: "09:00", close: "17:00" };
+  return acc;
+}, {});
+
+interface ReminderActionResult {
+  success?: boolean;
+  delivered?: boolean;
+  reason?: string | null;
+  detail?: string | null;
+  patientName?: string | null;
+}
+
+// Same honest handling as the Reminders page: a failed send still returns a
+// truthy object, so branch on delivered/reason rather than the object itself.
+function reportReminderOutcome(result: ReminderActionResult | null | undefined, fallbackName: string) {
+  if (!result) {
+    toast.error(`No response from the reminder service — a reminder to ${fallbackName} was not sent.`);
+    return;
+  }
+  const name = result.patientName || fallbackName;
+  if (result.delivered) {
+    toast.success(`Reminder email sent to ${name}.`);
+    return;
+  }
+  switch (result.reason) {
+    case "not_configured":
+      toast.error(`Email reminders are not configured, so nothing was sent to ${name}.`);
+      break;
+    case "no_email":
+      toast.error(`${name} has no email on file, so nothing was sent.`);
+      break;
+    case "provider_error":
+    case "network_error":
+      toast.error(`The reminder email to ${name} could not be delivered${result.detail ? `: ${result.detail}` : "."}`);
+      break;
+    default:
+      toast.error(`The reminder to ${name} was not sent${result.detail ? `: ${result.detail}` : "."}`);
+  }
 }
 
 export default function SettingsPage() {
@@ -50,12 +95,11 @@ export default function SettingsPage() {
   const [apptDuration, setApptDuration] = useState(30);
   const [nvidiaApiKey, setNvidiaApiKey] = useState("");
   const [settingsId, setSettingsId] = useState<string | null>(null);
+  const [workingHours, setWorkingHours] = useState<WorkingHours>(DEFAULT_WORKING_HOURS);
 
   // Reminder state
-  const [emailNotifs, setEmailNotifs] = useState(true);
-  const [smsNotifs, setSmsNotifs] = useState(false);
-  const [inAppNotifs, setInAppNotifs] = useState(true);
   const [upcomingAppointments, setUpcomingAppointments] = useState<any[]>([]);
+  const [remindingId, setRemindingId] = useState<string | null>(null);
 
   // Auto-reminder state
   const [autoReminderEnabled, setAutoReminderEnabled] = useState(false);
@@ -79,6 +123,16 @@ export default function SettingsPage() {
 
   const refreshDoctors = () => {
     getDoctors().then((data) => setDoctors(data as Doctor[]));
+  };
+
+  const loadUpcomingAppointments = () => {
+    const today = new Date().toISOString().split("T")[0];
+    return getAppointments().then((appts: any) => {
+      const upcoming = (appts || []).filter((a: any) =>
+        a.appointment_date >= today && (a.status === "scheduled" || a.status === "checked_in")
+      ).slice(0, 10);
+      setUpcomingAppointments(upcoming);
+    }).catch(() => {});
   };
 
   useEffect(() => {
@@ -105,17 +159,26 @@ export default function SettingsPage() {
         setCurrency(s.currency || "INR");
         setApptDuration(s.appointment_duration ?? 30);
         setNvidiaApiKey(s.nvidia_api_key || "");
+
+        // Refuse to trust an unexpected shape: fall back to the defaults per day.
+        const stored = (s.working_hours && typeof s.working_hours === "object" ? s.working_hours : {}) as Record<
+          string,
+          { open?: string; close?: string }
+        >;
+        setWorkingHours(
+          WORKING_DAYS.reduce<WorkingHours>((acc, day) => {
+            acc[day] = {
+              open: stored[day]?.open ?? "09:00",
+              close: stored[day]?.close ?? "17:00",
+            };
+            return acc;
+          }, {})
+        );
       }
     }).catch(() => {});
 
     // Fetch upcoming appointments for reminders
-    const today = new Date().toISOString().split("T")[0];
-    getAppointments().then((appts: any) => {
-      const upcoming = (appts || []).filter((a: any) =>
-        a.appointment_date >= today && (a.status === "scheduled" || a.status === "checked_in")
-      ).slice(0, 10);
-      setUpcomingAppointments(upcoming);
-    }).catch(() => {});
+    loadUpcomingAppointments();
   }, []);
 
   // Load auto-reminder config
@@ -136,9 +199,22 @@ export default function SettingsPage() {
     }).catch(() => {});
   }, []);
 
-  const sendReminder = (apt: any) => {
-    toast.success(`Reminder sent to ${apt.patient_name} for ${formatDate(apt.appointment_date)} at ${apt.appointment_time?.slice(0,5)}`);
-    // In a real app, this would call an API to send SMS/email
+  const sendReminder = async (apt: any) => {
+    if (!apt?.id) {
+      toast.error("This appointment has no id, so no reminder could be sent.");
+      return;
+    }
+    const name = apt.patient_name || "This patient";
+    setRemindingId(apt.id);
+    try {
+      const result = await sendAppointmentReminder(apt.id);
+      reportReminderOutcome(result, name);
+      await loadUpcomingAppointments();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to send reminder");
+    } finally {
+      setRemindingId(null);
+    }
   };
 
   const handleSave = async () => {
@@ -159,6 +235,7 @@ export default function SettingsPage() {
         currency,
         appointment_duration: apptDuration,
         nvidia_api_key: nvidiaApiKey,
+        working_hours: workingHours,
       });
       toast.success("Settings saved successfully");
     } catch (err: any) {
@@ -210,7 +287,20 @@ export default function SettingsPage() {
     setRunningManual(true);
     try {
       const result = await processScheduledReminders();
-      toast.success(`Processed: ${result.sent} reminders sent, ${result.errors} errors`);
+      const queued = result?.queued ?? 0;
+      const sent = result?.sent ?? 0;
+      const skipped = result?.skipped ?? 0;
+      const errors = result?.errors ?? 0;
+      // processScheduledReminders swallows errors and can return all zeros, so
+      // an all-zero run is reported neutrally instead of as a success.
+      const summary = `Processed — ${queued} queued, ${sent} sent, ${skipped} skipped, ${errors} errors`;
+      if (errors > 0) {
+        toast.error(summary);
+      } else if (sent > 0 || queued > 0 || skipped > 0) {
+        toast.success(summary);
+      } else {
+        toast(summary);
+      }
       const stats = await getScheduledReminderStats();
       setReminderStats(stats);
     } catch (err: any) {
@@ -270,12 +360,22 @@ export default function SettingsPage() {
                     <CardTitle>Working Hours</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    {["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((day) => (
+                    {WORKING_DAYS.map((day) => (
                       <div key={day} className="flex items-center gap-4">
                         <span className="w-24 text-sm text-primary">{day}</span>
-                        <Input type="time" defaultValue="09:00" className="w-32" />
+                        <Input
+                          type="time"
+                          className="w-32"
+                          value={workingHours[day]?.open ?? "09:00"}
+                          onChange={(e) => setWorkingHours((prev) => ({ ...prev, [day]: { ...prev[day], open: e.target.value } }))}
+                        />
                         <span className="text-sm text-secondary">to</span>
-                        <Input type="time" defaultValue="17:00" className="w-32" />
+                        <Input
+                          type="time"
+                          className="w-32"
+                          value={workingHours[day]?.close ?? "17:00"}
+                          onChange={(e) => setWorkingHours((prev) => ({ ...prev, [day]: { ...prev[day], close: e.target.value } }))}
+                        />
                       </div>
                     ))}
                   </CardContent>
@@ -543,67 +643,7 @@ export default function SettingsPage() {
                   </Card>
                 )}
 
-                {/* Notification channels */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle>Manual Reminder Settings</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="flex items-center justify-between py-2">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-light">
-                          <Mail className="h-4 w-4 text-accent" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium text-primary">Email Notifications</p>
-                          <p className="text-xs text-secondary">Send appointment reminders via email</p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => setEmailNotifs(!emailNotifs)}
-                        className={`relative h-6 w-11 rounded-full transition-colors ${emailNotifs ? 'bg-accent' : 'bg-border'}`}
-                      >
-                        <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${emailNotifs ? 'translate-x-5' : 'translate-x-0'}`} />
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between py-2">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-light">
-                          <Smartphone className="h-4 w-4 text-accent" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium text-primary">SMS Notifications</p>
-                          <p className="text-xs text-secondary">Send appointment reminders via SMS</p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => setSmsNotifs(!smsNotifs)}
-                        className={`relative h-6 w-11 rounded-full transition-colors ${smsNotifs ? 'bg-accent' : 'bg-border'}`}
-                      >
-                        <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${smsNotifs ? 'translate-x-5' : 'translate-x-0'}`} />
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between py-2">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-light">
-                          <Bell className="h-4 w-4 text-accent" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium text-primary">In-App Notifications</p>
-                          <p className="text-xs text-secondary">Show notifications in the header bell icon</p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => setInAppNotifs(!inAppNotifs)}
-                        className={`relative h-6 w-11 rounded-full transition-colors ${inAppNotifs ? 'bg-accent' : 'bg-border'}`}
-                      >
-                        <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${inAppNotifs ? 'translate-x-5' : 'translate-x-0'}`} />
-                      </button>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* Default reminder timing */}
+                {/* Default reminder timing — bound to the auto-reminder config */}
                 <Card>
                   <CardHeader>
                     <CardTitle>Default Reminder Timing</CardTitle>
@@ -611,15 +651,28 @@ export default function SettingsPage() {
                   <CardContent className="space-y-4">
                     <div className="flex items-end gap-4">
                       <div className="flex-1">
-                        <Input label="First Reminder" type="number" defaultValue="24" />
+                        <Input
+                          label="First Reminder"
+                          type="number"
+                          value={autoReminderFirstHours}
+                          onChange={(e) => setAutoReminderFirstHours(Number(e.target.value))}
+                        />
                       </div>
                       <p className="pb-2 text-sm text-secondary">hours before</p>
                       <div className="flex-1">
-                        <Input label="Second Reminder" type="number" defaultValue="1" />
+                        <Input
+                          label="Second Reminder"
+                          type="number"
+                          value={autoReminderSecondHours}
+                          onChange={(e) => setAutoReminderSecondHours(Number(e.target.value))}
+                        />
                       </div>
                       <p className="pb-2 text-sm text-secondary">hour before</p>
                     </div>
-                    <p className="text-xs text-secondary">Patients will receive reminders at these intervals before their scheduled appointments.</p>
+                    <p className="text-xs text-secondary">
+                      Patients will receive reminders at these intervals before their scheduled appointments.
+                      Saved together with the automated reminder settings above.
+                    </p>
                   </CardContent>
                 </Card>
 
@@ -660,9 +713,10 @@ export default function SettingsPage() {
                               </span>
                               <button
                                 onClick={() => sendReminder(apt)}
-                                className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-accent hover:bg-accent-light transition-colors"
+                                disabled={remindingId === apt.id}
+                                className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-accent hover:bg-accent-light transition-colors disabled:opacity-50"
                               >
-                                <Bell className="h-3 w-3" /> Remind
+                                <Bell className="h-3 w-3" /> {remindingId === apt.id ? "Sending…" : "Remind"}
                               </button>
                             </div>
                           </div>

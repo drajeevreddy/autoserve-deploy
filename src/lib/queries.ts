@@ -441,25 +441,32 @@ export async function createLabOrder(formData: {
   test_name: string;
   priority: string;
   doctor_name?: string;
+  /** Preferred over the name lookup when the caller already knows the patient. */
+  patient_id?: string;
 }) {
   // Authorization gate (see @/lib/auth).
   await requireStaff();
   return writeQuery(async () => {
-    // Look up patient_id from name
-    const nameParts = formData.patient_name.trim().split(" ");
-    const firstName = nameParts[0] || "";
-    const lastName = nameParts.slice(1).join(" ") || firstName;
-    const { data: patient } = await (await getDb())
-      .from("patients")
-      .select("id")
-      .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
-      .limit(1)
-      .maybeSingle();
+    // Prefer an explicit patient_id (the consultation workspace has one); fall
+    // back to the legacy name lookup for older call sites.
+    let resolvedPatientId = formData.patient_id || null;
+    if (!resolvedPatientId) {
+      const nameParts = formData.patient_name.trim().split(" ");
+      const firstName = nameParts[0] || "";
+      const lastName = nameParts.slice(1).join(" ") || firstName;
+      const { data: patient } = await (await getDb())
+        .from("patients")
+        .select("id")
+        .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
+        .limit(1)
+        .maybeSingle();
+      resolvedPatientId = patient?.id || null;
+    }
 
     const { data, error } = await (await getDb()).from("lab_orders").insert([
       {
         patient_name: formData.patient_name,
-        patient_id: patient?.id || null,
+        patient_id: resolvedPatientId,
         test_name: formData.test_name,
         priority: formData.priority,
         doctor_name: formData.doctor_name || null,
@@ -490,27 +497,34 @@ export async function createPrescription(formData: {
   patient_name: string;
   diagnosis?: string;
   medicines: { name: string; dosage: string; frequency: string; duration: string; instructions: string }[];
+  /** Preferred over the name lookup when the caller already knows the patient. */
+  patient_id?: string;
 }) {
   // Authorization gate (see @/lib/auth).
   await requireStaff();
   return writeQuery(async () => {
     const db = await getDb();
 
-    // Look up patient_id from name
-    const nameParts = formData.patient_name.trim().split(" ");
-    const firstName = nameParts[0] || "";
-    const lastName = nameParts.slice(1).join(" ") || firstName;
-    const { data: patient } = await db
-      .from("patients")
-      .select("id")
-      .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
-      .limit(1)
-      .maybeSingle();
+    // Prefer an explicit patient_id (the consultation workspace has one); fall
+    // back to the legacy name lookup for older call sites.
+    let resolvedPatientId = formData.patient_id || null;
+    if (!resolvedPatientId) {
+      const nameParts = formData.patient_name.trim().split(" ");
+      const firstName = nameParts[0] || "";
+      const lastName = nameParts.slice(1).join(" ") || firstName;
+      const { data: patient } = await db
+        .from("patients")
+        .select("id")
+        .or(`first_name.ilike.${sanitizeFilterValue(firstName)},last_name.ilike.${sanitizeFilterValue(lastName)}`)
+        .limit(1)
+        .maybeSingle();
+      resolvedPatientId = patient?.id || null;
+    }
 
     const { data: prescription, error: headerError } = await db.from("prescriptions").insert([
       {
         patient_name: formData.patient_name,
-        patient_id: patient?.id || null,
+        patient_id: resolvedPatientId,
         diagnosis: formData.diagnosis || "",
         is_active: true,
       },
@@ -829,6 +843,7 @@ export async function saveSOAPNotes(formData: {
   assessment?: string;
   plan?: string;
   vitals?: Record<string, any>;
+  status?: "draft" | "completed";
 }) {
   // Authorization gate (see @/lib/auth).
   await requireStaff();
@@ -838,7 +853,7 @@ export async function saveSOAPNotes(formData: {
 
     const { data, error } = await db
       .from("soap_notes")
-      .insert([{ ...formData, diagnosis: formData.assessment }])
+      .insert([{ ...formData, diagnosis: formData.assessment, status: formData.status ?? "draft" }])
       .select()
       .single();
     if (error) throw new Error(error.message);
@@ -900,6 +915,48 @@ export async function getPatientAllergies(patientId: string) {
   }, []);
 }
 
+export async function addPatientAllergy(formData: {
+  patient_id: string;
+  allergen: string;
+  severity?: "mild" | "moderate" | "severe";
+  reaction?: string;
+  notes?: string;
+}) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
+  return writeQuery(async () => {
+    const { data, error } = await (await getDb())
+      .from("patient_allergies")
+      .insert([
+        {
+          patient_id: formData.patient_id,
+          allergen: formData.allergen,
+          severity: formData.severity || "mild",
+          reaction: formData.reaction || null,
+          notes: formData.notes || null,
+        },
+      ])
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    await logActivity(`Recorded allergy for patient ${formData.patient_id}: ${formData.allergen}`);
+    return data;
+  }, null);
+}
+
+export async function deletePatientAllergy(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
+  return writeQuery(async () => {
+    const { error } = await (await getDb())
+      .from("patient_allergies")
+      .delete()
+      .eq("id", id);
+    if (error) throw new Error(error.message);
+    return true;
+  }, false);
+}
+
 // ─── Notifications ────────────────────────────────────────
 export async function getNotifications() {
   // Authorization gate (see @/lib/auth).
@@ -944,7 +1001,11 @@ export async function getMedicines() {
 export async function addMedicine(formData: {
   name: string;
   generic_name?: string;
+  brand?: string;
   category?: string;
+  /** Required by the table (migration 00022); defaults keep older callers working. */
+  dosage_form?: string;
+  strength?: string;
   manufacturer?: string;
   unit?: string;
   stock_quantity?: number;
@@ -958,7 +1019,7 @@ export async function addMedicine(formData: {
   return writeQuery(async () => {
     const { data, error } = await (await getDb())
       .from("medicines")
-      .insert([{ ...formData, is_active: true }])
+      .insert([{ dosage_form: "tablet", strength: "-", ...formData, is_active: true }])
       .select()
       .single();
     if (error) throw new Error(error.message);
