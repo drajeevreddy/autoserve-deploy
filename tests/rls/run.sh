@@ -93,6 +93,18 @@ QB=22222222-2222-2222-2222-222222222222
 APPLY_LOG="$(mktemp "${TMPDIR:-/tmp}/doccare-rls-apply.XXXXXX")"
 trap 'rm -f "$APPLY_LOG"; cleanup' EXIT
 
+# A migration gate can trip because the SQL is wrong, or because the server died
+# underneath the run. Those look identical in the apply log, so print the
+# container's own state and logs when a gate fails.
+container_state() {
+  docker ps -a --format '{{.Names}}' | grep -qx "$NAME" || return 0
+  {
+    echo "--- container '$NAME' state (a dead server is not a SQL error) ---"
+    docker inspect -f 'Running={{.State.Running}} ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}' "$NAME" 2>/dev/null
+    docker logs --tail 40 "$NAME" 2>/dev/null
+  } >&2
+}
+
 echo "### 0a. drop/create 'endocare' (fresh every run)"
 $BASE -d postgres -c "DROP DATABASE IF EXISTS endocare;" -c "CREATE DATABASE endocare;" >/dev/null 2>&1
 
@@ -106,17 +118,20 @@ grep -E '^(OK|FAIL|stub|---)' "$APPLY_LOG" | sed 's/^/    /'
 if ! grep -q '^OK    00016_clinic_isolation_fix.sql' "$APPLY_LOG"; then
   echo "FATAL: 00016_clinic_isolation_fix.sql did not apply cleanly:" >&2
   sed 's/^/    /' "$APPLY_LOG" >&2
+  container_state
   exit 1
 fi
 if ! grep -q '^OK    00004_pharmacy.sql' "$APPLY_LOG"; then
   echo "FATAL: 00004_pharmacy.sql must apply cleanly on a fresh database." >&2
   sed 's/^/    /' "$APPLY_LOG" >&2
+  container_state
   exit 1
 fi
 unexpected=$(grep '^FAIL  ' "$APPLY_LOG" || true)
 if [ -n "$unexpected" ]; then
   echo "FATAL: migration failure(s) on a clean database:" >&2
   printf '%s\n' "$unexpected" | sed 's/^/    /' >&2
+  container_state
   exit 1
 fi
 
