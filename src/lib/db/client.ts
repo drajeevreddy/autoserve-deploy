@@ -213,7 +213,28 @@ function scopeFor(table: string, ctx: Ctx): { sql: string; params: any[] } | nul
 
 // ─── embeds ─────────────────────────────────────────────────
 
-type Embed = { name: string; columns: string };
+type EmbedNode = { name: string; raw: string };
+
+/** Parse a PostgREST select expression, supporting one or more embed levels. */
+function parseSelection(expr: string): { columns: string[]; embeds: EmbedNode[] } {
+  const columns: string[] = [];
+  const embeds: EmbedNode[] = [];
+  for (const partRaw of splitTopLevel(expr)) {
+    const part = partRaw.trim();
+    if (!part) continue;
+    const m = part.match(/^([\w]+)\([\s\S]*\)$/);
+    if (m && /^[\w]+$/.test(m[1])) {
+      const inner = part.slice(m[1].length + 1, -1).trim();
+      embeds.push({ name: m[1], raw: inner });
+    } else if (/^[\w*]+$/.test(part)) {
+      if (part !== "*") columns.push(part);
+    } else {
+      throw new Error(`Unsupported select expression "${part}"`);
+    }
+  }
+  return { columns, embeds };
+}
+
 type Relation = { table: string; localKey: string; foreignKey: string; many: boolean };
 
 function relationFor(from: string, name: string): Relation | null {
@@ -225,35 +246,11 @@ function relationFor(from: string, name: string): Relation | null {
     return { table: "lab_results", localKey: "id", foreignKey: "lab_order_id", many: true };
   if (name === "invoice_items")
     return { table: "invoice_items", localKey: "id", foreignKey: "invoice_id", many: true };
+  if (name === "payments")
+    return { table: "payments", localKey: "id", foreignKey: "invoice_id", many: true };
+  if (name === "appointments")
+    return { table: "appointments", localKey: "appointment_id", foreignKey: "id", many: false };
   return null;
-}
-
-function parseSelect(select: string): { columns: string[]; embeds: Embed[] } {
-  const embeds: Embed[] = [];
-  const columns: string[] = [];
-  let depth = 0;
-  let buf = "";
-  const parts: string[] = [];
-  for (const ch of select) {
-    if (ch === "(") depth++;
-    if (ch === ")") depth--;
-    if (ch === "," && depth === 0) {
-      parts.push(buf);
-      buf = "";
-      continue;
-    }
-    buf += ch;
-  }
-  if (buf.trim()) parts.push(buf);
-
-  for (const raw of parts) {
-    const part = raw.trim();
-    if (!part) continue;
-    const m = part.match(/^(\w+)\(([^)]*)\)$/);
-    if (m) embeds.push({ name: m[1], columns: m[2].trim() || "*" });
-    else columns.push(part);
-  }
-  return { columns, embeds };
 }
 
 // ─── query builder ──────────────────────────────────────────
@@ -414,8 +411,75 @@ function parseGroup(expression: string, depth = 0): Group {
   return { sql: `(${clauses.map((c) => c.sql).join(` ${joiner} `)})`, params: clauses.flatMap((c) => c.params) };
 }
 
-export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
-  private table: string;
+/**
+ * Populate PostgREST-style embeds recursively:
+ * `*, appointments(..., patients(email))` loads appointments, then the patients
+ * referenced by those appointments, so every level is scoped to the caller.
+ */
+async function loadEmbeds(
+  ctx: NonNullable<Ctx>,
+  rows: Record<string, any>[],
+  fromTable: string,
+  embeds: EmbedNode[],
+  depth: number
+): Promise<void> {
+  if (depth > 5) throw new Error("Select expression nested too deeply");
+
+  for (const embed of embeds) {
+    const rel = relationFor(fromTable, embed.name);
+    if (!rel) continue;
+
+    const keys = [...new Set(rows.map((r) => r[rel.localKey]).filter(Boolean))];
+    if (!rows.length || !keys.length) {
+      for (const row of rows) row[embed.name] = rel.many ? [] : null;
+      continue;
+    }
+
+    const childMeta = await tableMeta(rel.table);
+    const selection = parseSelection(embed.raw);
+    const childScope = scopeFor(rel.table, ctx);
+    const scopeSql = childScope ? ` AND ${childScope.sql}` : "";
+
+    // The join key must be selected so the children can be attached to their
+    // parents, even when the caller did not ask for it.
+    const childList = selection.columns.length ? selection.columns.join(", ") : "*";
+    const childColumns =
+      selection.columns.includes(rel.foreignKey) ? childList : `${childList}, \`${rel.foreignKey}\``;
+
+    const [rawChildren] = await getPool().query(
+      `SELECT ${childColumns} FROM \`${rel.table}\` WHERE \`${rel.foreignKey}\` IN (${keys
+        .map(() => "?")
+        .join(", ")})${scopeSql}`,
+      [...keys, ...(childScope ? childScope.params : [])]
+    );
+    const children = (rawChildren as any[]).map((r) => fromRow(childMeta, r));
+
+    if (selection.embeds.length && children.length) {
+      await loadEmbeds(ctx, children, rel.table, selection.embeds, depth + 1);
+    }
+    const wantedFk = selection.columns.includes(rel.foreignKey);
+
+    const grouped = new Map<any, any[]>();
+    for (const child of children) {
+      const key = child[rel.foreignKey];
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key)!.push(child);
+    }
+    for (const row of rows) {
+      const list = grouped.get(row[rel.localKey]) || [];
+      if (rel.many) {
+        for (const match of list) if (!wantedFk) delete match[rel.foreignKey];
+        row[embed.name] = list;
+      } else {
+        const match = list[0] || null;
+        if (match && !wantedFk) delete match[rel.foreignKey];
+        row[embed.name] = match;
+      }
+    }
+  }
+}
+
+export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {  private table: string;
   private ctx: Ctx;
   private mode: "select" | "insert" | "update" | "delete" = "select";
   private selectStr = "*";
@@ -571,8 +635,8 @@ export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
       return { data: null, error: null, count: Number((rows as any[])[0]?.n || 0) };
     }
 
-    const { columns, embeds } = parseSelect(this.selectStr);
-    const baseColumns = columns.length ? columns.join(", ") : "*";
+    const selection = parseSelection(this.selectStr);
+    const baseColumns = selection.columns.length ? selection.columns.join(", ") : "*";
     const order = this.orders.length ? `ORDER BY ${this.orders.join(", ")}` : "";
     const limit = this.limitCount != null ? `LIMIT ${Number(this.limitCount)}` : "";
 
@@ -580,51 +644,8 @@ export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
     const [rawRows] = await getPool().query(sql, params);
     let rows = (rawRows as any[]).map((r) => fromRow(meta, r));
 
-    if (embeds.length && rows.length) {
-      for (const embed of embeds) {
-        const rel = relationFor(this.table, embed.name);
-        if (!rel) continue;
-        const keys = [...new Set(rows.map((r) => r[rel.localKey]).filter(Boolean))];
-        if (!keys.length) {
-          for (const row of rows) row[embed.name] = rel.many ? [] : null;
-          continue;
-        }
-        const childMeta = await tableMeta(rel.table);
-        const scope = scopeFor(rel.table, this.ctx);
-        const scopeSql = scope ? ` AND ${scope.sql}` : "";
-        // The join key must be selected so the children can be attached to their
-        // parents, even when the caller did not ask for it.
-        const requested = embed.columns === "*" ? [] : embed.columns.split(",").map((c) => c.trim());
-        const wanted = (col: string) => requested.includes(col);
-        const baseList = requested.length ? requested.join(", ") : "*";
-        const childColumns = embed.columns === "*" || wanted(rel.foreignKey)
-          ? baseList
-          : `${baseList}, \`${rel.foreignKey}\``;
-        const [childRaw] = await getPool().query(
-          `SELECT ${childColumns} FROM \`${rel.table}\` WHERE \`${rel.foreignKey}\` IN (${keys
-            .map(() => "?")
-            .join(", ")})${scopeSql}`,
-          [...keys, ...(scope ? scope.params : [])]
-        );
-        const children = (childRaw as any[]).map((r) => fromRow(childMeta, r));
-        const grouped = new Map<any, any[]>();
-        for (const child of children) {
-          const key = child[rel.foreignKey];
-          if (!grouped.has(key)) grouped.set(key, []);
-          grouped.get(key)!.push(child);
-        }
-        for (const row of rows) {
-          const list = grouped.get(row[rel.localKey]) || [];
-          if (rel.many) {
-            for (const match of list) if (!wanted(rel.foreignKey)) delete match[rel.foreignKey];
-            row[embed.name] = list;
-          } else {
-            const match = list[0] || null;
-            if (match && !wanted(rel.foreignKey)) delete match[rel.foreignKey];
-            row[embed.name] = match;
-          }
-        }
-      }
+    if (selection.embeds.length && rows.length) {
+      await loadEmbeds(this.ctx as NonNullable<Ctx>, rows, this.table, selection.embeds, 0);
     }
 
     if (this.singleMode) {
