@@ -563,41 +563,203 @@ export async function createPrescription(formData: {
 }
 
 // ─── Invoices ───────────────────────────────────────────────
+// One embed per invoice is enough for both the list (line summary, paid vs due)
+// and the bill screen, so the same shape is reused for both.
+const INVOICE_SELECT =
+  "*, patients(first_name, last_name, phone, email), invoice_items(*), payments(*), profiles(full_name)";
+
 export async function getInvoices() {
   // Authorization gate (see @/lib/auth).
   await requireStaff();
   return safeQuery(async () => {
     const { data, error } = await (await getDb())
       .from("invoices")
-      .select("*, patients(first_name, last_name)")
+      .select(INVOICE_SELECT)
       .order("created_at", { ascending: false });
     if (error) throw error;
     return data || [];
   }, []);
 }
 
-export async function createInvoice(formData: {
-  patient_name: string;
+export async function getInvoiceDetail(id: string) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
+  return safeQuery(async () => {
+    const { data, error } = await (await getDb())
+      .from("invoices")
+      .select(INVOICE_SELECT)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  }, null);
+}
+
+// The letterhead printed on a bill. Staff can read clinic_settings (RLS grants
+// SELECT to every signed-in user), so this does not need the admin gate that
+// updateClinicSettings has.
+export async function getBillingProfile() {
+  await requireStaff();
+  return safeQuery(async () => {
+    const { data, error } = await (await getDb())
+      .from("clinic_settings")
+      .select("*")
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  }, null);
+}
+
+/**
+ * Record a payment against an invoice and re-derive its status.
+ * A part payment leaves the invoice "pending" with a balance; only a payment
+ * that clears the total marks it "paid". `paid_at` is set exactly once.
+ */
+export async function recordInvoicePayment(formData: {
+  invoiceId: string;
   amount: number;
-  description?: string;
+  paymentMethod?: string;
+  referenceNumber?: string;
+  notes?: string;
 }) {
   // Authorization gate (see @/lib/auth).
   await requireStaff();
   return writeQuery(async () => {
-    const invNum = `INV-${new Date().getFullYear().toString().slice(-2)}${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(Math.floor(Math.random() * 9999) + 1).padStart(4, "0")}`;
-    const { data, error } = await (await getDb()).from("invoices").insert([
+    const db = await getDb();
+    const { data: invoice, error: invoiceError } = await db
+      .from("invoices")
+      .select("id, invoice_number, patient_name, total, paid_at")
+      .eq("id", formData.invoiceId)
+      .single();
+    if (invoiceError) throw new Error(invoiceError.message);
+
+    const amount = Math.round(Number(formData.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Enter an amount greater than zero");
+    }
+
+    const { data: existing } = await db
+      .from("payments")
+      .select("amount")
+      .eq("invoice_id", formData.invoiceId);
+    const alreadyPaid = (existing || []).reduce((t, p) => t + (Number(p.amount) || 0), 0);
+    const total = Number(invoice.total) || 0;
+    if (amount > Math.max(0, total - alreadyPaid) + 0.01) {
+      throw new Error("Payment is more than the balance on this invoice");
+    }
+
+    const { error: paymentError } = await db.from("payments").insert([
+      {
+        invoice_id: formData.invoiceId,
+        amount,
+        payment_method: formData.paymentMethod || "cash",
+        reference_number: formData.referenceNumber || null,
+        notes: formData.notes || null,
+      },
+    ]);
+    if (paymentError) throw new Error(paymentError.message);
+
+    const paid = Math.round((alreadyPaid + amount) * 100) / 100;
+    const cleared = total > 0 && paid >= total - 0.5;
+    const { error: updateError } = await db
+      .from("invoices")
+      .update({
+        status: cleared ? "paid" : "pending",
+        status_text: cleared ? "paid" : "pending",
+        payment_method: formData.paymentMethod || "cash",
+        paid_at: cleared ? invoice.paid_at || new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", formData.invoiceId);
+    if (updateError) throw new Error(updateError.message);
+
+    await logActivity(
+      `Recorded payment: ₹${amount} for invoice ${invoice.invoice_number || formData.invoiceId}`
+    );
+    return { paid, due: Math.max(0, Math.round((total - paid) * 100) / 100), cleared };
+  }, null);
+}
+
+export async function createInvoice(formData: {
+  patient_name: string;
+  amount: number;
+  description?: string;
+  patient_id?: string | null;
+  items?: { description: string; quantity: number; unit_price: number; gst_rate?: number }[];
+  discount?: number;
+  gstEnabled?: boolean;
+}) {
+  // Authorization gate (see @/lib/auth).
+  await requireStaff();
+  return writeQuery(async () => {
+    const db = await getDb();
+    const now = new Date();
+    // Sequential per month: INV-YYMM-0001, INV-YYMM-0002 … A random suffix
+    // collided on busy days and made the numbering look arbitrary on a bill.
+    const prefix = `INV-${now.getFullYear().toString().slice(-2)}${String(now.getMonth() + 1).padStart(2, "0")}-`;
+    const { data: last } = await db
+      .from("invoices")
+      .select("invoice_number")
+      .like("invoice_number", `${prefix}%`)
+      .order("invoice_number", { ascending: false })
+      .limit(1);
+    const lastSeq = Number(String(last?.[0]?.invoice_number || "").slice(prefix.length)) || 0;
+    const invNum = `${prefix}${String(lastSeq + 1).padStart(4, "0")}`;
+
+    const lines = (formData.items || []).filter((l) => l.description?.trim());
+    const discount = Math.max(0, Number(formData.discount) || 0);
+    const gstEnabled = formData.gstEnabled !== false;
+
+    const subtotal = lines.length
+      ? Math.round(lines.reduce((t, l) => t + Number(l.unit_price) * Number(l.quantity), 0) * 100) / 100
+      : Math.round((Number(formData.amount) || 0) * 100) / 100;
+    const taxable = Math.max(0, subtotal - discount);
+    const factor = subtotal > 0 ? taxable / subtotal : 1;
+    const taxAmount = gstEnabled
+      ? Math.round(
+          lines.reduce(
+            (t, l) => t + Number(l.unit_price) * Number(l.quantity) * factor * ((Number(l.gst_rate) || 0) / 100),
+            0
+          ) * 100
+        ) / 100
+      : 0;
+    const total = Math.round((taxable + taxAmount) * 100) / 100;
+
+    const { data, error } = await db.from("invoices").insert([
       {
         invoice_number: invNum,
+        patient_id: formData.patient_id || null,
         patient_name: formData.patient_name,
-        total: formData.amount,
+        subtotal,
+        discount,
+        tax_percentage: gstEnabled ? Number(lines[0]?.gst_rate) || 0 : 0,
+        tax_amount: taxAmount,
+        total,
         notes: formData.description || "",
         status: "pending",
         status_text: "pending",
+        gst_enabled: gstEnabled,
         date: localDateKey(),
       },
     ]).select().single();
     if (error) throw new Error(error.message);
-    await logActivity(`Created invoice: ₹${formData.amount} for ${formData.patient_name}`);
+
+    if (lines.length && data?.id) {
+      const { error: itemsError } = await db.from("invoice_items").insert(
+        lines.map((l) => ({
+          invoice_id: data.id,
+          description: l.description.trim(),
+          quantity: Number(l.quantity) || 1,
+          unit_price: Number(l.unit_price) || 0,
+          total: Math.round(Number(l.unit_price) * Number(l.quantity) * 100) / 100,
+          gst_rate: gstEnabled ? Number(l.gst_rate) || 0 : 0,
+        }))
+      );
+      if (itemsError) throw new Error(itemsError.message);
+    }
+
+    await logActivity(`Created invoice: ₹${total} for ${formData.patient_name}`);
     return data;
   }, null);
 }

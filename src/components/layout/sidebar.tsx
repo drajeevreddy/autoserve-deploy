@@ -82,7 +82,7 @@ export function Sidebar() {
 
       <aside
         className={cn(
-          "fixed left-0 top-0 z-50 flex h-full flex-col border-r border-border bg-surface transition-all duration-200",
+          "fixed left-0 top-0 z-50 flex h-full flex-col border-r border-border bg-surface transition-all duration-200 print:hidden",
           "lg:static lg:z-auto",
           isCollapsed ? "w-[60px]" : "w-[280px]",
           isMobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"

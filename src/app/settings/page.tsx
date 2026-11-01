@@ -95,6 +95,13 @@ export default function SettingsPage() {
   const [currency, setCurrency] = useState("INR");
   const [apptDuration, setApptDuration] = useState(30);
   const [nvidiaApiKey, setNvidiaApiKey] = useState("");
+  // Printed on every invoice: the letterhead and the UPI QR are configured here.
+  const [tagline, setTagline] = useState("");
+  const [gstin, setGstin] = useState("");
+  const [upiId, setUpiId] = useState("");
+  const [logoUrl, setLogoUrl] = useState("");
+  const [invoiceFooter, setInvoiceFooter] = useState("");
+  const [invoiceTerms, setInvoiceTerms] = useState("");
   const [settingsId, setSettingsId] = useState<string | null>(null);
   const [workingHours, setWorkingHours] = useState<WorkingHours>(DEFAULT_WORKING_HOURS);
 
@@ -160,6 +167,12 @@ export default function SettingsPage() {
         setCurrency(s.currency || "INR");
         setApptDuration(s.appointment_duration ?? 30);
         setNvidiaApiKey(s.nvidia_api_key || "");
+        setTagline(s.tagline || "");
+        setGstin(s.gstin || "");
+        setUpiId(s.upi_id || "");
+        setLogoUrl(s.logo_url || "");
+        setInvoiceFooter(s.invoice_footer || "");
+        setInvoiceTerms(s.invoice_terms || "");
 
         // Refuse to trust an unexpected shape: fall back to the defaults per day.
         const stored = (s.working_hours && typeof s.working_hours === "object" ? s.working_hours : {}) as Record<
@@ -236,6 +249,12 @@ export default function SettingsPage() {
         currency,
         appointment_duration: apptDuration,
         nvidia_api_key: nvidiaApiKey,
+        tagline: tagline || null,
+        gstin: gstin || null,
+        upi_id: upiId || null,
+        logo_url: logoUrl || null,
+        invoice_footer: invoiceFooter || null,
+        invoice_terms: invoiceTerms || null,
         working_hours: workingHours,
       });
       toast.success("Settings saved successfully");
@@ -453,6 +472,7 @@ export default function SettingsPage() {
             id: "billing",
             label: "Billing",
             content: (
+              <div className="space-y-6">
               <Card>
                 <CardHeader>
                   <CardTitle>Tax, Pricing & AI</CardTitle>
@@ -483,6 +503,62 @@ export default function SettingsPage() {
                   </div>
                 </CardContent>
               </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Invoice Letterhead</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <p className="text-xs text-secondary">
+                    These print on every bill and receipt. Leave the UPI id empty to hide the
+                    &ldquo;Scan to pay&rdquo; QR.
+                  </p>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <Input
+                      label="Tagline"
+                      placeholder="Skin, hair and laser care"
+                      value={tagline}
+                      onChange={(e) => setTagline(e.target.value)}
+                    />
+                    <Input
+                      label="GSTIN"
+                      placeholder="27ABCDE1234F1Z5"
+                      value={gstin}
+                      onChange={(e) => setGstin(e.target.value)}
+                    />
+                    <Input
+                      label="UPI ID"
+                      placeholder="clinic@bank"
+                      value={upiId}
+                      onChange={(e) => setUpiId(e.target.value)}
+                    />
+                    <Input
+                      label="Logo URL"
+                      placeholder="https://…/logo.png"
+                      value={logoUrl}
+                      onChange={(e) => setLogoUrl(e.target.value)}
+                    />
+                    <Input
+                      label="Footer note"
+                      className="sm:col-span-2"
+                      placeholder="Thank you for choosing our clinic. Please retain this invoice."
+                      value={invoiceFooter}
+                      onChange={(e) => setInvoiceFooter(e.target.value)}
+                    />
+                    <Input
+                      label="Terms"
+                      className="sm:col-span-2"
+                      placeholder="Packages are valid for 12 months from purchase."
+                      value={invoiceTerms}
+                      onChange={(e) => setInvoiceTerms(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button onClick={handleSave} loading={saving}>Save Changes</Button>
+                  </div>
+                </CardContent>
+              </Card>
+              </div>
             ),
           },
           {

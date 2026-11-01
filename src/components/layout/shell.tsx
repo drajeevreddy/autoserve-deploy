@@ -13,12 +13,14 @@ interface ShellProps {
 export function Shell({ children }: ShellProps) {
   const pathname = usePathname();
 
+  // h-screen + overflow-hidden is right on screen and wrong on paper: a long
+  // bill would be clipped to one viewport, so print switches to normal flow.
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex h-screen overflow-hidden print:block print:h-auto print:overflow-visible">
       <Sidebar />
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden print:block print:overflow-visible">
         <Header />
-        <main className="flex-1 overflow-y-auto p-6 px-8 mx-auto w-full max-w-[1600px]">
+        <main className="flex-1 overflow-y-auto p-6 px-8 mx-auto w-full max-w-[1600px] print:max-w-none print:overflow-visible print:p-0">
           <AnimatePresence mode="wait">
             <motion.div
               key={pathname}

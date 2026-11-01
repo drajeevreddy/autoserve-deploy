@@ -123,7 +123,7 @@ export function Header() {
   const breadcrumb = breadcrumbFor(pathname);
 
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center border-b border-border bg-surface/80 backdrop-blur-sm">
+    <header className="sticky top-0 z-30 flex h-14 items-center border-b border-border bg-surface/80 backdrop-blur-sm print:hidden">
       <div className="flex flex-1 items-center gap-4 px-4">
         {/* Mobile menu button */}
         <button

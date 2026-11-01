@@ -47,3 +47,6 @@ next-env.d.ts
 .idea/
 endocmr2.iml
 .commandcode/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+graft/
