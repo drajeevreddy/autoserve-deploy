@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/db";
 import { isAuthorizedCronRequest, unauthorized } from "@/lib/secrets";
 
 // ─── Reminder logging endpoint ─────────────────────────────

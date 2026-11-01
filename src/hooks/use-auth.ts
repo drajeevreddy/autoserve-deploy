@@ -1,39 +1,31 @@
 "use client";
 
-import { createClient } from "@/lib/supabase/client";
-import type { User } from "@supabase/supabase-js";
+import { getCurrentUser, signOut as signOutRequest, type CurrentUser } from "@/lib/auth-client";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+/** Shape kept compatible with the previous Supabase-backed hook. */
+export type AuthUser = { id: string; email: string; role?: string } | null;
+
 export function useAuth() {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser>(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
-  const supabase = createClient();
 
   useEffect(() => {
-    const getUser = async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      setUser(session?.user ?? null);
+    let active = true;
+    getCurrentUser().then((current: CurrentUser) => {
+      if (!active) return;
+      setUser(current ? { id: current.id, email: current.email, role: current.role } : null);
       setLoading(false);
-    };
-
-    getUser();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-      router.refresh();
     });
-
-    return () => subscription.unsubscribe();
-  }, [supabase, router]);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const signOut = async () => {
-    await supabase.auth.signOut();
+    await signOutRequest();
     router.push("/auth/login");
     router.refresh();
   };

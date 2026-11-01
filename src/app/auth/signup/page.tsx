@@ -4,7 +4,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { PASSWORD_MIN_LENGTH, isStrongPassword, passwordProblems } from "@/lib/password";
-import { createClient } from "@/lib/supabase/client";
+import { signUp } from "@/lib/auth-client";
 import { HeartPulse } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -42,7 +42,6 @@ export default function SignupPage() {
   const [role, setRole] = useState("doctor");
   const [loading, setLoading] = useState(false);
   const router = useRouter();
-  const supabase = createClient();
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,17 +59,7 @@ export default function SignupPage() {
 
     setLoading(true);
 
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: fullName,
-          role: role,
-        },
-        emailRedirectTo: `${window.location.origin}/auth/verify`,
-      },
-    });
+    const { error } = await signUp({ email, password, fullName, role });
 
     if (error) {
       toast.error(error.message);
@@ -78,8 +67,8 @@ export default function SignupPage() {
       return;
     }
 
-    toast.success("Account created! Check your email to verify.");
-    router.push("/auth/verify?email=" + encodeURIComponent(email));
+    toast.success("Account created! You can sign in now.");
+    router.push("/auth/login?created=1");
   };
 
   if (!PUBLIC_SIGNUP_ENABLED) {

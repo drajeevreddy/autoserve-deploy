@@ -36,7 +36,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { getPatientById, getPatientDocuments, getPatientAllergies, getPatientInvoices, getPatientTimeline, updatePatient, linkPatientPortalAccount, unlinkPatientPortalAccount, uploadPatientDocument, deletePatientDocument, addPatientAllergy, deletePatientAllergy } from "@/lib/queries";
-import { createClient } from "@/lib/supabase/client";
+import { uploadDocument, removeDocument, documentUrl } from "@/lib/auth-client";
 import { useParams } from "next/navigation";
 
 interface Patient {
@@ -78,7 +78,6 @@ interface Document {
 
 // Patient documents live in the private `patient_documents` bucket, so they are
 // never publicly addressable: downloads go through a short-lived signed URL.
-const PATIENT_DOCUMENTS_BUCKET = "patient_documents";
 
 function formatFileSize(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "—";
@@ -256,11 +255,8 @@ export default function PatientDetailPage() {
     // object must be stored at "<patientId>/<timestamp>-<filename>".
     const storagePath = `${patientId}/${Date.now()}-${docFile.name.replace(/[^\w.-]+/g, "_")}`;
     try {
-      const supabase = createClient();
-      const { error: uploadError } = await supabase.storage
-        .from(PATIENT_DOCUMENTS_BUCKET)
-        .upload(storagePath, docFile);
-      if (uploadError) throw uploadError;
+      const uploadError = await uploadDocument(storagePath, docFile);
+      if (uploadError) throw new Error(uploadError.message);
 
       try {
         await uploadPatientDocument({
@@ -276,7 +272,7 @@ export default function PatientDetailPage() {
       } catch (dbError) {
         // Don't leave an orphaned object behind if the row insert fails.
         try {
-          await supabase.storage.from(PATIENT_DOCUMENTS_BUCKET).remove([storagePath]);
+          await removeDocument(storagePath);
         } catch {}
         throw dbError;
       }
@@ -297,12 +293,9 @@ export default function PatientDetailPage() {
   const handleDeleteDocument = async (doc: Document) => {
     if (!window.confirm(`Delete "${doc.name}"? The file will be permanently removed.`)) return;
     try {
-      const supabase = createClient();
       if (doc.storage_path) {
-        const { error: storageError } = await supabase.storage
-          .from(PATIENT_DOCUMENTS_BUCKET)
-          .remove([doc.storage_path]);
-        if (storageError) throw storageError;
+        const storageError = await removeDocument(doc.storage_path);
+        if (storageError) throw new Error(storageError.message);
       }
       await deletePatientDocument(doc.id);
       toast.success("Document removed");
@@ -315,14 +308,8 @@ export default function PatientDetailPage() {
   const handleDownloadDocument = async (doc: Document) => {
     try {
       if (!doc.storage_path) throw new Error("This document has no stored file");
-      const supabase = createClient();
-      // The bucket is private, so a time-limited signed URL is required.
-      const { data, error } = await supabase.storage
-        .from(PATIENT_DOCUMENTS_BUCKET)
-        .createSignedUrl(doc.storage_path, 60);
-      if (error) throw error;
-      if (!data?.signedUrl) throw new Error("Could not create a download link");
-      window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+      // Files are served by an authenticated route, never a public URL.
+      window.open(documentUrl(doc.storage_path), "_blank", "noopener,noreferrer");
     } catch (err: any) {
       toast.error(err?.message || "Failed to download document");
     }

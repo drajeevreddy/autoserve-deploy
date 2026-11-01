@@ -1,17 +1,19 @@
-import { updateSession } from "@/lib/supabase/middleware";
 import { type NextRequest, NextResponse } from "next/server";
 
 /**
  * Default-deny routing: every path requires a session unless it is explicitly
- * listed here. The previous version did the opposite (a protected-route list),
- * which meant /pharmacy, /reminders, /history, /compare, /queue-board, /kiosk
- * and /doctors/schedule were served to anonymous visitors - and the server
- * actions they import ran with the service-role key.
+ * listed here.
+ *
+ * Middleware runs on the Edge runtime, where the MySQL driver is unavailable,
+ * so this only checks that a session cookie exists. The cookie is verified
+ * against the database by `@/lib/auth` in every page and server action.
  *
  * /api/* is excluded from this matcher on purpose: those handlers authenticate
- * themselves (CRON_SECRET, or a session via @/lib/auth) and must be able to
+ * themselves (CRON_SECRET, or a session via `@/lib/auth`) and must be able to
  * return a real 401 rather than a login redirect.
  */
+const SESSION_COOKIE = "doccare_session";
+
 const PUBLIC_PREFIXES = [
   "/auth", // login / signup / verify / forgot-password / reset-password / callback
   "/portal", // patient portal; its data actions require a session
@@ -22,30 +24,34 @@ const PUBLIC_PREFIXES = [
 
 function isPublic(pathname: string): boolean {
   return PUBLIC_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`) || pathname === `${prefix}.txt` || pathname === `${prefix}.xml`
+    (prefix) =>
+      pathname === prefix ||
+      pathname.startsWith(`${prefix}/`) ||
+      pathname === `${prefix}.txt` ||
+      pathname === `${prefix}.xml`
   );
 }
 
-export async function middleware(request: NextRequest) {
-  const { supabaseResponse, user } = await updateSession(request);
+export function middleware(request: NextRequest) {
+  const signedIn = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
   const { pathname } = request.nextUrl;
 
   // Root: send people to the right place.
   if (pathname === "/") {
     const url = request.nextUrl.clone();
-    url.pathname = user ? "/dashboard" : "/auth/login";
+    url.pathname = signedIn ? "/dashboard" : "/auth/login";
     return NextResponse.redirect(url);
   }
 
   // Signed-in users have no business on the auth screens.
-  if (user && pathname.startsWith("/auth") && !pathname.startsWith("/auth/callback")) {
+  if (signedIn && pathname.startsWith("/auth") && !pathname.startsWith("/auth/callback")) {
     const url = request.nextUrl.clone();
     url.pathname = "/dashboard";
     url.search = "";
     return NextResponse.redirect(url);
   }
 
-  if (!user && !isPublic(pathname)) {
+  if (!signedIn && !isPublic(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/auth/login";
     url.search = "";
@@ -53,7 +59,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  return supabaseResponse;
+  return NextResponse.next({ request });
 }
 
 export const config = {

@@ -1,4 +1,4 @@
-import { createAdminClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/db";
 import { localDateKey } from "@/lib/utils";
 import { sendEmail } from "@/lib/email";
 

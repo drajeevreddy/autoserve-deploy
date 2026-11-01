@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { generateICSFile } from "@/lib/calendar";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 
 export async function GET(

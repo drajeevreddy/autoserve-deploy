@@ -1,353 +1,175 @@
 # Deployment runbook
 
-This is the operator's guide for shipping DocCare/EndoCare. It covers the
-moving parts (Vercel app, Supabase database, Supabase Edge Functions, Vercel
-cron) in the order you touch them, with the exact commands and the checks that
-prove each step worked.
-
-Nothing in this document should be run against production without reading the
-step first. `vercel --prod`, `supabase db push` and `supabase functions deploy`
-all mutate live infrastructure.
+This is the operator's guide for shipping DocCare. The app runs on **Hostinger
+Node.js hosting** (`doccare.endodocs.in`) against a **Hostinger MySQL/MariaDB
+database** (`u524511954_doccare`). There is no Supabase or Vercel in this stack
+any more: sessions, row scoping and document storage are handled by the app
+itself, and the schema lives in `db/mysql/`.
 
 ## 0. Project facts
 
 | Thing | Value |
 |---|---|
-| Vercel project | `cardzey/endocare` (linked locally as `.vercel/project.json`, projectId `prj_PZX2o0M2YcC0zg2wT7xexFyx98LU`) |
-| Production domain | https://endocare-gold.vercel.app |
-| Supabase project ref | `cnsuyhmtbqdxsxloyljq` (project name EndoCareDB) |
-| Production git branch | `main` (Vercel auto-deploys on push) |
-| Database migrations | `supabase/migrations/00001..00018` |
-| Edge Functions | `supabase/functions/patient-crud`, `supabase/functions/appointment-manager` |
-| Vercel cron jobs | `/api/cron/keep-alive` (`0 0 */3 * *`), `/api/cron/process-reminders` (`0 9 * * *`) — see `vercel.json` |
+| Hosting order | `1008386567` (website `doccare.endodocs.in`, account `u524511954`) |
+| Production domain | https://doccare.endodocs.in |
+| Database | `u524511954_doccare` on `srv2124.hstgr.io:3306` (MariaDB 11.8) |
+| App connection | `127.0.0.1:3306` from the Hostinger server — never `localhost` (it can resolve to IPv6 and is not always granted) |
+| Schema files | `db/mysql/001_schema.sql`, `002_auth.sql`, `003_files.sql` |
+| Git | `github.com/drajeevreddy/doccare`, branch `main` (deploys from Git) |
+| Cron | `/api/cron/process-reminders` daily 09:00, `/api/cron/keep-alive` every 3 days (Hostinger cron jobs, `Authorization: Bearer $CRON_SECRET`) |
 
-Naming is inconsistent across files and none of it is load-bearing for a deploy:
-`package.json` `name` is `freebuff`, `vercel.json` `name` is `endocare-gold`, the
-Vercel project is `endocare`, and the product brand shown in the UI is `DocCare`.
-See the note under "Deploy the app".
+Legacy Postgres references (`supabase/`, the old `DEPLOYMENT.md` history, the
+`.env` values of the Vercel project) are kept only for archaeology; nothing in
+the running app reads them.
 
-## 1. Prerequisites and tooling
+## 1. Prerequisites
 
-| Tool | Version | Notes |
-|---|---|---|
-| Node.js | 20.x or 22.x LTS | Next.js 15 requires >= 18.18. CI/prod run Node 22. |
-| npm | bundled with Node | The lockfile is `package-lock.json`; use `npm ci` for reproducible installs. |
-| Supabase CLI | 2.x | Run via `npx supabase`. Verified with 2.117.0. |
-| Vercel CLI | 58.x (optional) | Only needed for manual deploys and `vercel env`. Verified with 58.5.1. |
-| `psql` | any recent | For ad-hoc queries and manual dumps. |
-| Docker | only for the RLS test suite | `npm run test:rls` runs a throwaway `postgres:17-alpine` container. |
-
-In this workspace `node_modules` is a symlink and dependencies are already
-present. Do not run `npm install` or `npm ci` here; they would replace the
-symlink.
-
-Authenticate the two CLIs once per machine:
-
-```bash
-npx supabase login
-vercel login
-```
+| Tool | Notes |
+|---|---|
+| Node.js 22 | The Hostinger Node.js app runtime; matches the local dev version. |
+| MySQL client | `mysql` (any version) for schema/data loads and ad-hoc queries. |
+| Supabase CLI | Only for reading the old project (`cnsuyhmtbqdxsxloyljq`) while data still lives there. |
 
 ## 2. Environment variables
 
-Copy `.env.example` to `.env.local` for local development. In Vercel, set the
-same names per environment (Production / Preview / Development).
+The app reads everything from the Node.js app environment. In hPanel → Website →
+Node.js → Environment variables (or the `hosting_nodejs_*` API), set:
 
-| Variable | Public? | Purpose |
+| Variable | Required | Purpose |
 |---|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | public (sent to browser) | Supabase API URL. |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | public (sent to browser) | RLS-scoped client key. |
-| `SUPABASE_SERVICE_ROLE_KEY` | **server-only** | Bypasses RLS. Never expose it, never prefix it with `NEXT_PUBLIC_`, never import it into a `"use client"` module. |
-| `NEXT_PUBLIC_APP_URL` | public | Canonical app URL. Production must be `https://endocare-gold.vercel.app`. |
-| `CRON_SECRET` | **server-only** | Shared secret Vercel sends as `Authorization: Bearer <CRON_SECRET>` to cron routes. 32+ random characters. |
+| `DB_HOST` | yes | `127.0.0.1` on Hostinger. |
+| `DB_PORT` | yes | `3306`. |
+| `DB_NAME` | yes | `u524511954_doccare`. |
+| `DB_USER` | yes | `u524511954_doccare`. |
+| `DB_PASSWORD` | yes | The password set when the database was created. |
+| `CRON_SECRET` | yes | `Authorization: Bearer` secret for the cron routes. Fail-closed 401 when unset. |
+| `NEXT_PUBLIC_SITE_URL` | yes | `https://doccare.endodocs.in` — used in password-reset links. Set it **before** the build: `NEXT_PUBLIC_*` values are inlined at build time. |
+| `NEXT_PUBLIC_APP_URL` | recommended | Canonical app URL. |
+| `NEXT_PUBLIC_ALLOW_PUBLIC_SIGNUP` | no | `false` makes signup invitation-only (enforced client and server side). |
+| `AUTH_SHOW_RESET_LINK` | no | `true` makes `/api/auth/forgot-password` return the reset link when no mail provider is configured. Turn off once `RESEND_*` works. |
+| `RESEND_API_KEY`, `REMINDER_FROM_EMAIL` | no | Reminder/password-reset email delivery. Until both are set, reminders are recorded as NOT SENT. |
 
-`SUPABASE_SERVICE_ROLE_KEY` and `CRON_SECRET` are read only from server code.
-The cron, reminder and AI routes fail closed: with `CRON_SECRET` unset they
-return 401 rather than running unauthenticated.
+Because `NEXT_PUBLIC_*` values are baked into the client bundle, changing one
+requires a new build/deploy.
 
-### 2a. Provisioning `CRON_SECRET`
+## 3. Database schema
 
-Generate a value and set it in every environment that should be able to invoke
-the cron routes:
-
-```bash
-# generate once, keep it out of shell history if you care
-openssl rand -hex 32
-```
-
-Production (non-interactive):
+`db/mysql/` is applied in filename order. It is a forward-only, idempotent-ish
+set (`CREATE TABLE IF NOT EXISTS` / `ON DUPLICATE KEY`):
 
 ```bash
-vercel env add CRON_SECRET production --value "<THE_SECRET>" --yes
+mysql --protocol=tcp -h <hostname> -u u524511954_doccare -p u524511954_doccare \
+  < db/mysql/001_schema.sql
+mysql --protocol=tcp -h <hostname> ... < db/mysql/002_auth.sql
+mysql --protocol=tcp -h <hostname> ... < db/mysql/003_files.sql
 ```
 
-Preview gotcha: `vercel env add CRON_SECRET preview` on its own will prompt for a
-git branch (the preview environment is keyed by branch). In a non-interactive
-shell that prompt hangs or errors. Use either form:
+What it contains:
+
+- **`001_schema.sql`** — all 39 tables translated from the Postgres schema
+  (`uuid` → `CHAR(36)`, `timestamptz` → `DATETIME(6)` stored in UTC, `jsonb` →
+  `JSON`, enums → `VARCHAR(32)` + `CHECK`), plus the indexes and foreign keys.
+- **`002_auth.sql`** — `users` (bcrypt password hashes imported from
+  `auth.users`, keeping the same UUIDs so every foreign key still resolves),
+  `sessions` (`doccare_session` cookie token), and `password_resets`.
+- **`003_files.sql`** — `files`, which stores patient document bytes. This
+  replaces the Supabase Storage bucket: one database to back up covers both the
+  rows and the files.
+
+### Row scoping without RLS
+
+Postgres row-level security policies are replaced in application code:
+
+- `@/lib/auth.ts` resolves session, role and clinic membership server-side for
+  every server action (`requireStaff`, `requireClinic`, `requireClinicAdmin`).
+- `@/lib/db/client.ts` scopes every query to the caller's clinic (or their own
+  patient row) before it reaches MySQL — the same rules the RLS policies
+  enforced, applied in one place instead of 164 policies.
+- Reads and writes go through that client only. There is no per-tenant account
+  in MySQL to leak.
+
+Take a backup before touching the schema:
 
 ```bash
-# scope to one branch
-vercel env add CRON_SECRET preview my-feature-branch --value "<THE_SECRET>" --yes
-
-# or: apply to all preview branches with no branch argument,
-#     by supplying the value and --yes together
-vercel env add CRON_SECRET preview --value "<THE_SECRET>" --yes
+mysqldump --protocol=tcp -h <hostname> -u <user> -p --single-transaction \
+  --routines --triggers u524511954_doccare > backup-$(date +%F).sql
 ```
 
-Verify and note the redeploy requirement:
+## 4. Deploy the app
 
-```bash
-vercel env ls
-vercel env pull .env.local   # sync local values from the project
-```
-
-Env var changes only take effect on a new deployment — redeploy after changing
-one. Vercel cron jobs run **only on the production deployment** by default; a
-Preview deployment will not fire the schedules in `vercel.json`, and its cron
-routes stay 401 unless `CRON_SECRET` is also set for preview.
-
-Note: you cannot scope a Preview variable to the project's production branch —
-`vercel env add CRON_SECRET preview main` fails with *"Cannot set Production
-Branch \"main\" for a Preview Environment Variable."*. Pass a real feature-branch
-name instead. Setting it for preview at all is optional here: the crons do not
-run in preview and the routes fail closed, so an unset preview secret is the
-safe state.
-
-## 3. Database migrations
-
-Migrations are plain SQL in `supabase/migrations/`, applied in lexical order.
-The `supabase/.temp/project-ref` file shows this checkout is linked to
-`cnsuyhmtbqdxsxloyljq`.
-
-Link (once per checkout):
-
-```bash
-npx supabase link --project-ref cnsuyhmtbqdxsxloyljq
-```
-
-Then apply, in this order — never skip the dry run:
-
-```bash
-# 1. SEE what would run. Does not write to the database.
-npx supabase db push --linked --dry-run
-
-# 2. Apply.
-npx supabase db push --linked
-
-# 3. Confirm what is applied: local files vs remote history.
-npx supabase migration list --linked
-```
-
-Step 3 is the acceptance check: every migration you intended to apply should
-show as applied remotely with no pending rows.
-
-### `00004_pharmacy.sql` on a clean database (fixed)
-
-`00004_pharmacy.sql` issues `ALTER TABLE public.medicines ADD COLUMN ...` before
-`00007_fixes.sql` creates `public.medicines`. On a fresh database the table does
-not exist yet, so it used to abort with `relation "public.medicines" does not
-exist` and stop the sequence before `00016`–`00019` ever ran.
-
-It now checks for the table first and returns early with a `RAISE NOTICE` when
-it is absent — correct, because `00007` creates `medicines` with every column
-`00004` wanted. The whole sequence therefore applies from zero.
-
-This edit is inert on the existing production database: `00004` is already
-recorded as applied and a migration is never re-run. Nothing about the live
-schema changes.
-
-`npm run test:rls` asserts every migration applies cleanly on a fresh database,
-so a regression here fails the suite.
-
-### Migrations 00016–00018 (tenant isolation)
-
-These are the security-critical ones:
-
-- `00016_clinic_isolation_fix.sql` — adds `clinic_id` to clinic-owned tables,
-  backfills it, makes it `NOT NULL`, defaults it on insert from the caller's
-  membership, adds a no-double-booking exclusion constraint, unique queue
-  tokens, and rebuilds RLS on every table using `SECURITY DEFINER` helpers.
-- `00017_clinic_scope_admin_policies.sql` — makes admin predicates clinic-scoped
-  (a role is not a tenant) and gives `activity_logs` / `clinic_settings` a
-  tenant column.
-- `00018_audit_attribution_and_membership_repair.sql` — reverts two over-broad
-  data actions from `00017` on this shared database.
-
-`00016` has data preconditions and will abort loudly if they are not met: it
-refuses to proceed if any clinic-owned row still has a `NULL` `clinic_id`, or if
-overlapping appointments already exist. Read its `RAISE EXCEPTION` messages and
-resolve them before re-running.
-
-### Taking a backup first
-
-Migrations here are forward-only (there are no down migrations). Before applying
-anything new, take a logical dump and/or confirm a platform backup exists:
-
-```bash
-# schema + data to a local file
-npx supabase db dump --linked -f backup-pre-migration.sql
-```
-
-Supabase also keeps automatic backups / PITR (dashboard → Database → Backups).
-That is your real rollback path — see the rollback section.
-
-## 4. Deploy the Edge Functions
-
-Two functions exist, plus a shared CORS module:
-
-```
-supabase/functions/patient-crud/
-supabase/functions/appointment-manager/
-supabase/functions/_shared/cors.ts
-```
-
-Both authenticate the caller's Supabase JWT and query through a client bound to
-that JWT (anon key + `Authorization` header), so RLS enforces clinic isolation
-inside the function. They need no custom secrets — the platform injects
-`SUPABASE_URL` and `SUPABASE_ANON_KEY` automatically.
-
-Deploy with `--use-api`. The default bundler runs Docker, and on this machine the
-home directory is mode `0700`, which the Docker daemon cannot traverse — the
-build fails with a filesystem permission error. `--use-api` bundles server-side
-and avoids that:
-
-```bash
-npx supabase functions deploy patient-crud \
-  --project-ref cnsuyhmtbqdxsxloyljq --use-api
-
-npx supabase functions deploy appointment-manager \
-  --project-ref cnsuyhmtbqdxsxloyljq --use-api
-```
-
-The functions should reject an unauthenticated request with 401:
-
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' \
-  -X POST "https://cnsuyhmtbqdxsxloyljq.supabase.co/functions/v1/patient-crud" \
-  -H 'content-type: application/json' -d '{"action":"list"}'
-# -> 401
-```
-
-## 5. Deploy the app
-
-Normal path — merge to `main` and let Vercel auto-deploy (the repo is connected
-to the Vercel project):
+The site deploys from Git (hPanel → Deploy → Git). Push to `main`:
 
 ```bash
 git checkout main
-git merge --ff-only fix/tenant-isolation   # or your branch
+git pull --ff-only
 git push origin main
 ```
 
-Because production is live, prefer promoting a Preview deployment after checking
-it, rather than pushing blind. In the Vercel dashboard: Deployments → select the
-preview for your commit → Promote to Production.
+Or deploy the checkout directly with the Hostinger CLI if you are not using the
+git hook. Every deploy overwrites the site's files — confirm the domain first,
+and remember `uploads/` is not inside the repo, so a redeploy does not disturb
+document files (they live in the database anyway).
 
-Manual CLI deploy (only if you must):
+Build settings: build command `npm run build`, start command `npm start`,
+Node.js `22`, framework Next.js.
+
+## 5. Cron jobs
+
+Two Hostinger cron jobs mirror the schedules the app used to get from Vercel.
+Both call the route's own auth (`Authorization: Bearer $CRON_SECRET`); without
+the header they answer 401.
+
+| Path | Schedule |
+|---|---|
+| `https://doccare.endodocs.in/api/cron/process-reminders` | `0 9 * * *` |
+| `https://doccare.endodocs.in/api/cron/keep-alive` | `0 0 */3 * *` |
+
+Cron command shape:
 
 ```bash
-vercel deploy            # preview
-vercel deploy --prod     # production
+curl -fsS -H "Authorization: Bearer <CRON_SECRET>" https://doccare.endodocs.in/api/cron/process-reminders >/dev/null
 ```
-
-### A note on the `vercel.json` `name` field
-
-`vercel.json` has `"name": "endocare-gold"`, but that value is not meaningful for
-an already-created project. Vercel resolves the project from the directory link
-(`.vercel/project.json`, projectName `endocare`) or the dashboard; the
-`vercel.json` `name` field is a legacy/inert field once a project exists. It is
-also misleading here — `endocare-gold` is the production *domain* label, not the
-project name. Changing it would not rename anything. The authoritative identity
-is the Vercel project `cardzey/endocare`.
 
 ## 6. Post-deploy verification
 
-Run these against production after every deploy. They are all read-only.
-
-### 6a. Security headers
-
-Security headers are set in `next.config.ts` (`headers()` applies to `/:path*`).
-Confirm they are present on a public page:
+Read-only checks, run after every deploy.
 
 ```bash
-curl -sSI https://endocare-gold.vercel.app/auth/login \
-  | grep -iE 'content-security-policy|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|strict-transport-security'
-```
+B=https://doccare.endodocs.in
 
-Expected: `content-security-policy`, `x-frame-options: DENY`,
-`x-content-type-options: nosniff`, `referrer-policy:
-strict-origin-when-cross-origin`, `permissions-policy: camera=(), ...`, and
-`strict-transport-security: max-age=63072000; includeSubDomains`.
+# 1. Security headers are still set (next.config.ts).
+curl -sSI $B/auth/login | grep -iE 'content-security-policy|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|strict-transport-security'
 
-### 6b. Anonymous pages redirect to the login screen
+# 2. Anonymous requests redirect to the login screen.
+curl -sSI $B/          | grep -i '^location'   # -> /auth/login
+curl -sSI $B/dashboard | grep -i '^location'   # -> /auth/login?redirect=%2Fdashboard
 
-Middleware is default-deny (`src/middleware.ts`). Anonymous requests to the root
-and to any protected page should 307-redirect to `/auth/login`:
+# 3. Privileged routes fail closed.
+curl -s -o /dev/null -w 'login-admin %{http_code}\n' -X POST "$B/api/auth/login" \
+  -H 'content-type: application/json' -d '{"email":"","password":""}'   # -> 400
+curl -s -o /dev/null -w 'process-reminders %{http_code}\n' "$B/api/cron/process-reminders"      # -> 401
+curl -s -o /dev/null -w 'keep-alive %{http_code}\n'         "$B/api/cron/keep-alive"            # -> 401
+curl -s -o /dev/null -w 'send-reminder %{http_code}\n'      -X POST "$B/api/send-reminder" \
+  -H 'content-type: application/json' -d '{}'                                                   # -> 401
+curl -s -o /dev/null -w 'ai/analyze %{http_code}\n'         -X POST "$B/api/ai/analyze" \
+  -H 'content-type: application/json' -d '{}'                                                   # -> 401
+curl -s -o /dev/null -w 'ics %{http_code}\n' "$B/api/appointments/00000000-0000-0000-0000-000000000000/ics"  # -> 401
+curl -s -o /dev/null -w 'documents %{http_code}\n' "$B/api/documents/file?path=x"               # -> 404/401
 
-```bash
-curl -sSI https://endocare-gold.vercel.app/          | grep -i '^location'
-# -> location: /auth/login
-curl -sSI https://endocare-gold.vercel.app/dashboard | grep -i '^location'
-# -> location: /auth/login?redirect=%2Fdashboard
-```
-
-### 6c. Privileged API routes return 401 without a secret or session
-
-```bash
-B=https://endocare-gold.vercel.app
-
-curl -s -o /dev/null -w 'keep-alive %{http_code}\n'         "$B/api/cron/keep-alive"
-curl -s -o /dev/null -w 'process-reminders %{http_code}\n' "$B/api/cron/process-reminders"
-curl -s -o /dev/null -w 'send-reminder %{http_code}\n'     -X POST "$B/api/send-reminder" -H 'content-type: application/json' -d '{}'
-curl -s -o /dev/null -w 'ai/analyze %{http_code}\n'        -X POST "$B/api/ai/analyze"   -H 'content-type: application/json' -d '{}'
-curl -s -o /dev/null -w 'ics %{http_code}\n'               "$B/api/appointments/00000000-0000-0000-0000-000000000000/ics"
-```
-
-Expected: `401` for all five. The cron routes compare `CRON_SECRET` in constant
-time (`src/lib/secrets.ts`) and fail closed when it is unset; the ICS route
-requires a session; the AI route requires staff.
-
-To confirm the cron routes still work *with* the secret (optional), call one with
-the production value — it should return `200` and a JSON body:
-
-```bash
-curl -s -H "Authorization: Bearer $CRON_SECRET" "$B/api/cron/keep-alive"
+# 4. Login works with a real account, and /api/auth/me round-trips the session.
+curl -s -c /tmp/c.txt -X POST $B/api/auth/login -H 'content-type: application/json' \
+  -d '{"email":"...","password":"..."}'
+curl -s -b /tmp/c.txt $B/api/auth/me
 ```
 
 ## 7. Rollback
 
-**App (fastest, fully reversible).** In the Vercel dashboard go to Deployments,
-find the last known-good deployment, and "Promote to Production". Or with the
-CLI:
-
-```bash
-vercel rollback
-```
-
-This repoints the production alias at the previous deployment; no rebuild.
-
-**Environment variables.** Removing a value reverts the affected code to its
-fail-closed behaviour (cron routes return 401 again):
-
-```bash
-vercel env rm CRON_SECRET production
-```
-
-**Edge Functions.** Revert the source in git and redeploy with the same
-`--use-api` command. To remove a function entirely:
-
-```bash
-npx supabase functions delete patient-crud --project-ref cnsuyhmtbqdxsxloyljq
-```
-
-**Database.** There are no down migrations. Options, in order of preference:
-
-1. Restore from a Supabase backup / PITR (dashboard → Database → Backups). This
-   is the only true point-in-time rollback.
-2. Apply a hand-written compensating migration that reverses the specific change
-   (e.g. drop a constraint or policy). Because `00016`–`00018` change data
-   (NOT NULL, backfills, policy drops, data repair), a compensating migration
-   must be written and reviewed for your data — never assume the inverse is safe.
-
-Take a dump before pushing (`npx supabase db dump --linked -f backup.sql`) so you
-have a local fallback if a restore is needed.
+- **App**: redeploy the previous commit/ref from Git (the deploy pipeline keeps
+  the build history); or push a revert. Keep the last known-good ref handy.
+- **Environment variables**: unset/rotate via the Node.js app settings; cron and
+  AI routes revert to fail-closed 401.
+- **Database**: restore the latest `mysqldump` ( backups) — there are no down
+  migrations; every file in `db/mysql/` is idempotent at the table level, so a
+  restore followed by a re-apply of all three files is safe.
+- **Sessions**: to force everyone out (e.g. suspected credential leak), run
+  `TRUNCATE TABLE sessions;`.

@@ -1,4 +1,4 @@
-import { createClient } from "@/lib/supabase/server";
+import { getSessionUser } from "@/lib/db";
 
 /**
  * Server-side authorization helpers.
@@ -8,8 +8,8 @@ import { createClient } from "@/lib/supabase/server";
  * anonymous caller. They resolve the caller's identity and clinic from the
  * session server-side - never from a request body, cookie or query string.
  *
- * The database enforces the same rules again via RLS (migration 00016), so a
- * mistake here is a defence-in-depth failure, not a data breach.
+ * `@/lib/db` scopes every query to the caller's clinic as well, replacing the
+ * row-level security policies the Postgres database used to apply.
  */
 
 export type Caller = {
@@ -28,37 +28,18 @@ export class AuthError extends Error {
 
 /** Throws unless there is a signed-in user. */
 export async function requireUser() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) throw new AuthError("Not authenticated");
   return user;
 }
 
 async function loadCaller(): Promise<Caller> {
   const user = await requireUser();
-  const supabase = await createClient();
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  const { data: memberships } = await supabase
-    .from("clinic_staff")
-    .select("clinic_id, is_primary")
-    .eq("user_id", user.id)
-    .order("is_primary", { ascending: false });
-
-  const clinicId = memberships?.[0]?.clinic_id ?? null;
-
   return {
     userId: user.id,
     email: user.email ?? null,
-    role: profile?.role ?? "patient",
-    clinicId,
+    role: user.role ?? "patient",
+    clinicId: user.clinicId,
   };
 }
 

@@ -11,7 +11,7 @@ import Link from "next/link";
 import { useEffect, useState, useRef } from "react";
 import { toast } from "sonner";
 import { getMyPatient, getPatientPortalData, getDoctors, bookAppointmentFromPortal, getPortalDocuments, uploadPatientDocument, deletePatientDocument, getPatientPrefs, savePatientNotificationPrefs } from "@/lib/queries";
-import { createClient as createSupabaseClient } from "@/lib/supabase/client";
+import { uploadDocument, documentUrl } from "@/lib/auth-client";
 import { generateGoogleCalendarUrl, generateOutlookCalendarUrl, downloadICSFile } from "@/lib/calendar";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -152,15 +152,11 @@ export default function PortalPage() {
     }
     setUploadingDoc(true);
     try {
-      const supabase = createSupabaseClient();
       const fileExt = docFile.name.split(".").pop();
       const filePath = `${data!.patient.id}/${Date.now()}-${docName.replace(/\s+/g, "-")}.${fileExt}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from("patient_uploads")
-        .upload(filePath, docFile);
-
-      if (uploadError) throw uploadError;
+      const uploadError = await uploadDocument(filePath, docFile);
+      if (uploadError) throw new Error(uploadError.message);
 
       await uploadPatientDocument({
         patient_id: data!.patient.id,
@@ -197,14 +193,7 @@ export default function PortalPage() {
 
   const handleDownloadDocument = async (doc: any) => {
     try {
-      const supabase = createSupabaseClient();
-      const { data } = await supabase.storage
-        .from("patient_uploads")
-        .download(doc.storage_path);
-      if (data) {
-        const url = URL.createObjectURL(data);
-        window.open(url);
-      }
+      if (doc.storage_path) window.open(documentUrl(doc.storage_path), "_blank", "noopener,noreferrer");
     } catch (err: any) {
       toast.error("Failed to download document");
     }

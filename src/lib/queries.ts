@@ -1,6 +1,6 @@
 "use server";
 
-import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/db";
 import { requireStaff, requireClinicAdmin, requireCaller } from "@/lib/auth";
 import { runScheduledReminders } from "@/lib/reminders";
 import { sendEmail } from "@/lib/email";
@@ -643,7 +643,7 @@ export async function recordInvoicePayment(formData: {
       .from("payments")
       .select("amount")
       .eq("invoice_id", formData.invoiceId);
-    const alreadyPaid = (existing || []).reduce((t, p) => t + (Number(p.amount) || 0), 0);
+    const alreadyPaid = (existing || []).reduce((t: number, p: any) => t + (Number(p.amount) || 0), 0);
     const total = Number(invoice.total) || 0;
     if (amount > Math.max(0, total - alreadyPaid) + 0.01) {
       throw new Error("Payment is more than the balance on this invoice");
