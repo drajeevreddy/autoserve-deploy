@@ -36,10 +36,10 @@ export function middleware(request: NextRequest) {
   const signedIn = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
   const { pathname } = request.nextUrl;
 
-  // Root: send people to the right place.
-  if (pathname === "/") {
+  // Root: signed-in users go to the dashboard; everyone else sees the landing page.
+  if (pathname === "/" && signedIn) {
     const url = request.nextUrl.clone();
-    url.pathname = signedIn ? "/dashboard" : "/auth/login";
+    url.pathname = "/dashboard";
     return NextResponse.redirect(url);
   }
 
