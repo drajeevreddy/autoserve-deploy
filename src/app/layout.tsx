@@ -1,22 +1,24 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Instrument_Serif } from "next/font/google";
+import { Manrope, Bodoni_Moda } from "next/font/google";
 import { Toaster } from "sonner";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import "./globals.css";
 
-const inter = Inter({
+const manrope = Manrope({
   subsets: ["latin"],
   variable: "--font-sans",
   display: "swap",
 });
 
-// The invoice letterhead and the Billing page title use a serif display face —
-// the printed bill should look like stationery, not like a dashboard card.
-const instrumentSerif = Instrument_Serif({
+// Bodoni Moda: high-contrast modern serif. Distinctive, editorial, and
+// deliberately not one of the AI-default display faces (Fraunces, Playfair,
+// Cormorant, Instrument Serif, etc.). Used for the clinic letterhead feel.
+const bodoniModa = Bodoni_Moda({
   subsets: ["latin"],
-  weight: "400",
-  variable: "--font-instrument-serif",
+  weight: ["400", "500", "600", "700", "800", "900"],
+  style: ["normal", "italic"],
+  variable: "--font-bodoni-moda",
   display: "swap",
 });
 
@@ -76,7 +78,7 @@ export default function RootLayout({
   return (
     <html
       lang="en-IN"
-      className={`${inter.variable} ${instrumentSerif.variable}`}
+      className={`${manrope.variable} ${bodoniModa.variable}`}
       suppressHydrationWarning
     >
       <head>
