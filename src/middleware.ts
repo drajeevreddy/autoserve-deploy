@@ -15,6 +15,7 @@ import { type NextRequest, NextResponse } from "next/server";
 const SESSION_COOKIE = "doccare_session";
 
 const PUBLIC_PREFIXES = [
+  "/", // landing page is public
   "/auth", // login / signup / verify / forgot-password / reset-password / callback
   "/portal", // patient portal; its data actions require a session
   "/robots.txt",
