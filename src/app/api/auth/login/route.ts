@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { createSession, verifyCredentials } from "@/lib/db/session";
+import { clientIp, rateLimitReached } from "@/lib/rate-limit";
+
+const WINDOW_MS = 10 * 60 * 1000;
+const MAX_ATTEMPTS = 20;
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
@@ -8,6 +12,11 @@ export async function POST(request: Request) {
 
   if (!email || !password) {
     return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
+  }
+
+  const ip = clientIp(request);
+  if (rateLimitReached(`login:${ip}`, MAX_ATTEMPTS, WINDOW_MS)) {
+    return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429 });
   }
 
   try {

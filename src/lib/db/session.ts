@@ -7,6 +7,8 @@ import { q, run } from "./pool";
 export const SESSION_COOKIE = "doccare_session";
 const SESSION_DAYS = 30;
 
+let lastCleanup = 0;
+
 export type SessionUser = {
   id: string;
   email: string;
@@ -41,6 +43,14 @@ export async function sessionToken(): Promise<string | null> {
 export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   const token = await sessionToken();
   if (!token) return null;
+
+  // Opportunistic housekeeping: expired sessions and stale reset tokens removed
+  // at most once an hour per server process (never blocks the request path).
+  if (Date.now() - (lastCleanup || 0) > 60 * 60 * 1000) {
+    lastCleanup = Date.now();
+    run(`DELETE FROM sessions WHERE expires_at <= NOW()`).catch(() => {});
+    run(`DELETE FROM password_resets WHERE expires_at <= NOW()`).catch(() => {});
+  }
 
   const rows = await q<any>(
     `SELECT u.id, u.email, u.email_confirmed_at,

@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { getPool, tableMeta, toDbError, type DbError, type TableMeta } from "./pool";
+import { getPool, q, tableMeta, toDbError, type DbError, type TableMeta } from "./pool";
 import { getSessionUser, type SessionUser } from "./session";
 
 /**
@@ -136,8 +136,8 @@ const INVOICE_LINKED_TABLES = new Set(["invoice_items", "payments"]);
 
 /** SQL that restricts `table` to what the caller is allowed to see. */
 function scopeFor(table: string, ctx: Ctx): { sql: string; params: any[] } | null {
-  if (!ctx) return null;
-  if (ctx.role === "super_admin") return null;
+  if (ctx && ctx.role === "super_admin") return null; // service-role equivalent
+  if (!ctx) return { sql: "1 = 0", params: [] }; // anonymous: deny everything
 
   const isPatient = ctx.role === "patient";
 
@@ -145,6 +145,8 @@ function scopeFor(table: string, ctx: Ctx): { sql: string; params: any[] } | nul
     if (table === "patients") return { sql: "auth_user_id = ?", params: [ctx.id] };
     if (table === "notifications") return { sql: "user_id = ?", params: [ctx.id] };
     if (table === "profiles") return { sql: "id = ?", params: [ctx.id] };
+    if (table === "appointments")
+      return { sql: `patient_id IN (${PATIENT_OWN})`, params: [ctx.id] };
     if (table === "clinics")
       return { sql: `id = (SELECT clinic_id FROM patients WHERE auth_user_id = ?)`, params: [ctx.id] };
     if (PATIENT_LINKED_TABLES.has(table))
@@ -258,6 +260,160 @@ function parseSelect(select: string): { columns: string[]; embeds: Embed[] } {
 
 type Filter = { sql: string; params: any[] };
 
+/**
+ * Tenant-linked writes. A row that references a parent table (patient, invoice,
+ * prescription, lab order, appointment) must resolve to the caller's clinic —
+ * this replaces the Postgres policies that checked parent ownership on every
+ * write, and is what stops a member of clinic B from attaching data to clinic
+ * A's patient by sending a foreign id.
+ */
+type LinkRule = { column: string; parent: string };
+
+const LINK_RULES: Record<string, LinkRule[]> = {
+  appointments: [{ column: "patient_id", parent: "patients" }],
+  queue: [{ column: "patient_id", parent: "patients" }, { column: "appointment_id", parent: "appointments" }],
+  blood_sugar_logs: [{ column: "patient_id", parent: "patients" }],
+  consultations: [{ column: "patient_id", parent: "patients" }, { column: "appointment_id", parent: "appointments" }],
+  diabetes_assessments: [{ column: "patient_id", parent: "patients" }],
+  diabetes_records: [{ column: "patient_id", parent: "patients" }],
+  hba1c_records: [{ column: "patient_id", parent: "patients" }],
+  invoice_items: [{ column: "invoice_id", parent: "invoices" }],
+  lab_orders: [{ column: "patient_id", parent: "patients" }],
+  lab_reports: [{ column: "patient_id", parent: "patients" }],
+  lab_results: [{ column: "lab_order_id", parent: "lab_orders" }],
+  patient_allergies: [{ column: "patient_id", parent: "patients" }],
+  patient_documents: [{ column: "patient_id", parent: "patients" }],
+  patient_medical_history: [{ column: "patient_id", parent: "patients" }],
+  patient_notification_prefs: [{ column: "patient_id", parent: "patients" }],
+  patient_timeline: [{ column: "patient_id", parent: "patients" }],
+  payments: [{ column: "invoice_id", parent: "invoices" }],
+  prescriptions: [{ column: "patient_id", parent: "patients" }],
+  prescription_items: [{ column: "prescription_id", parent: "prescriptions" }],
+  scheduled_reminders: [{ column: "appointment_id", parent: "appointments" }],
+  soap_notes: [{ column: "patient_id", parent: "patients" }],
+};
+
+/**
+ * True when the referenced parent row is visible to the caller through the same
+ * scoping rules that govern SELECTs. Uses the real query path wherever it can.
+ */
+async function parentAllowsWrite(
+  rule: LinkRule,
+  parentId: any,
+  ctx: NonNullable<Ctx>
+): Promise<boolean> {
+  if (!parentId) return true; // nothing referenced; nullable FKs stay nullable
+  if (rule.parent === "patients") {
+    const rows: any[] = await q(`SELECT clinic_id, auth_user_id FROM patients WHERE id = ? LIMIT 1`, [parentId]);
+    const parent = rows[0];
+    if (!parent) return true; // caller's own insert chain raced; not a leak
+    if (ctx.role === "patient") return parent.auth_user_id === ctx.id;
+    if (ctx.role === "super_admin") return true;
+    return ctx.clinicId ? parent.clinic_id === ctx.clinicId : false;
+  }
+  if (rule.parent === "prescriptions") {
+    const rows: any[] = await q(
+      `SELECT pt.clinic_id AS clinic_id, pt.auth_user_id AS auth_user_id
+         FROM prescriptions pr JOIN patients pt ON pt.id = pr.patient_id
+        WHERE pr.id = ? LIMIT 1`,
+      [parentId]
+    );
+    const parent = rows[0];
+    if (!parent) return true;
+    if (ctx.role === "patient") return parent.auth_user_id === ctx.id;
+    if (ctx.role === "super_admin") return true;
+    return ctx.clinicId ? parent.clinic_id === ctx.clinicId : false;
+  }
+  // invoices / lab_orders / appointments carry clinic_id directly
+  const rows: any[] = await q(`SELECT clinic_id FROM \`${rule.parent}\` WHERE id = ? LIMIT 1`, [parentId]);
+  const parent = rows[0];
+  if (!parent) return true;
+  if (ctx.role === "super_admin") return true;
+  return ctx.clinicId ? parent.clinic_id === ctx.clinicId : false;
+}
+
+const TENANT_ERROR = {
+  message: "The referenced record belongs to a different clinic",
+  code: "42501",
+  details: null as string | null,
+};
+
+/** Back-tick an identifier, refusing anything that is not a plain column name. */
+function idCol(column: string): string {
+  if (!/^[A-Za-z_][\w]*$/.test(column)) throw new Error(`Invalid column name "${column}"`);
+  return `\`${column}\``;
+}
+
+/** PostgREST syntax for a single condition: column.op.value */
+function parseCondition(part: string): { sql: string; params: any[] } {
+  const m = part.match(/^([\w.]+?)\.(eq|neq|gt|gte|lt|lte|ilike|like|is)\.([\s\S]*)$/);
+  if (!m) throw new Error(`Cannot parse filter condition "${part}"`);
+  const [, column, op, value] = m;
+  if (!/^[\w]+$/.test(column)) throw new Error(`Invalid column name "${column}"`);
+  const col = `\`${column}\``;
+  switch (op) {
+    case "is":
+      if (value === "null") return { sql: `${col} IS NULL`, params: [] };
+      throw new Error(`Unsupported "is" operand "${value}"`);
+    case "eq":
+      return { sql: `${col} = ?`, params: [value] };
+    case "neq":
+      return { sql: `${col} <> ?`, params: [value] };
+    case "gte":
+      return { sql: `${col} >= ?`, params: [value] };
+    case "lte":
+      return { sql: `${col} <= ?`, params: [value] };
+    case "ilike":
+      return { sql: `LOWER(${col}) LIKE LOWER(?)`, params: [value] };
+    case "like":
+      return { sql: `${col} LIKE ?`, params: [value] };
+    default:
+      return { sql: `${col} ${op === "gt" ? ">" : "<"} ?`, params: [value] };
+  }
+}
+
+/** Split on top-level commas, respecting (...) nesting. */
+function splitTopLevel(expr: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let buf = "";
+  for (const ch of expr) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      out.push(buf.trim());
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
+type Group = { sql: string; params: any[] };
+
+/** Parse PostgREST or/and syntax, including nested groups: and(a.op.v,b.op.v) */
+function parseGroup(expression: string, depth = 0): Group {
+  if (depth > 5) throw new Error("Filter expression nested too deeply");
+  const parts = splitTopLevel(expression);
+  if (!parts.length) throw new Error("Empty filter expression");
+  const clauses: Group[] = [];
+  let joiner = "OR";
+  for (const part of parts) {
+    const gm = part.match(/^(and|or)\(([\s\S]*)\)$/);
+    if (gm) {
+      joiner = "OR";
+      const inner = parseGroup(gm[2], depth + 1);
+      clauses.push(inner);
+      continue;
+    }
+    clauses.push(parseCondition(part));
+  }
+  if (!clauses.length) throw new Error("Empty filter expression");
+  return { sql: `(${clauses.map((c) => c.sql).join(` ${joiner} `)})`, params: clauses.flatMap((c) => c.params) };
+}
+
 export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
   private table: string;
   private ctx: Ctx;
@@ -306,81 +462,50 @@ export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
   }
 
   eq(column: string, value: any) {
-    if (value === null) return this.add(`\`${column}\` IS NULL`, []);
-    return this.add(`\`${column}\` = ?`, [value]);
+    if (value === null) return this.add(`${idCol(column)} IS NULL`, []);
+    return this.add(`${idCol(column)} = ?`, [value]);
   }
 
   neq(column: string, value: any) {
-    return this.add(`\`${column}\` <> ?`, [value]);
+    return this.add(`${idCol(column)} <> ?`, [value]);
   }
 
   in(column: string, values: any[]) {
     if (!values.length) return this.add("1 = 0", []);
-    return this.add(`\`${column}\` IN (${values.map(() => "?").join(", ")})`, values);
+    return this.add(`${idCol(column)} IN (${values.map(() => "?").join(", ")})`, values);
   }
 
   gte(column: string, value: any) {
-    return this.add(`\`${column}\` >= ?`, [value]);
+    return this.add(`${idCol(column)} >= ?`, [value]);
   }
 
   lte(column: string, value: any) {
-    return this.add(`\`${column}\` <= ?`, [value]);
+    return this.add(`${idCol(column)} <= ?`, [value]);
   }
 
   ilike(column: string, pattern: string) {
-    return this.add(`LOWER(\`${column}\`) LIKE LOWER(?)`, [pattern]);
+    return this.add(`LOWER(${idCol(column)}) LIKE LOWER(?)`, [pattern]);
   }
 
   like(column: string, pattern: string) {
-    return this.add(`\`${column}\` LIKE ?`, [pattern]);
+    return this.add(`${idCol(column)} LIKE ?`, [pattern]);
   }
 
   not(column: string, operator: string, value: any) {
-    if (operator === "is" && value === null) return this.add(`\`${column}\` IS NOT NULL`, []);
-    if (operator === "eq") return this.add(`\`${column}\` <> ?`, [value]);
-    return this.add(`NOT (\`${column}\` ${operator === "in" ? "IN" : "="} ?)`, [value]);
+    if (operator === "is" && value === null) return this.add(`${idCol(column)} IS NOT NULL`, []);
+    if (operator === "eq") return this.add(`${idCol(column)} <> ?`, [value]);
+    return this.add(`NOT (${idCol(column)} ${operator === "in" ? "IN" : "="} ?)`, [value]);
   }
 
-  /** PostgREST or-syntax: "a.eq.1,b.ilike.x%". */
+  /** PostgREST or-syntax: "a.eq.1,b.ilike.x%", "and(a.eq.1,b.eq.2)". */
   or(expression: string) {
-    const parts = expression.split(",").filter(Boolean);
-    const clauses: string[] = [];
-    const params: any[] = [];
-    for (const part of parts) {
-      const m = part.match(/^([\w.]+?)\.(eq|neq|gt|gte|lt|lte|ilike|like|is)\.(.*)$/);
-      if (!m) continue;
-      const [, column, op, value] = m;
-      if (op === "is" && value === "null") clauses.push(`\`${column}\` IS NULL`);
-      else if (op === "ilike") {
-        clauses.push(`LOWER(\`${column}\`) LIKE LOWER(?)`);
-        params.push(value);
-      } else if (op === "like") {
-        clauses.push(`\`${column}\` LIKE ?`);
-        params.push(value);
-      } else if (op === "eq") {
-        clauses.push(`\`${column}\` = ?`);
-        params.push(value);
-      } else if (op === "neq") {
-        clauses.push(`\`${column}\` <> ?`);
-        params.push(value);
-      } else if (op === "gte") {
-        clauses.push(`\`${column}\` >= ?`);
-        params.push(value);
-      } else if (op === "lte") {
-        clauses.push(`\`${column}\` <= ?`);
-        params.push(value);
-      } else {
-        clauses.push(`\`${column}\` ${op === "gt" ? ">" : "<"} ?`);
-        params.push(value);
-      }
-    }
-    if (!clauses.length) return this;
-    return this.add(`(${clauses.join(" OR ")})`, params);
+    const group = parseGroup(expression);
+    return this.add(group.sql, group.params);
   }
 
   order(column: string, options?: { ascending?: boolean }) {
     const dir = options?.ascending === false ? "DESC" : "ASC";
-    this.orders.push(`\`${column}\` ${dir}`);
+    this.orders.push(`${idCol(column)} ${dir}`);
     return this;
   }
 
@@ -558,6 +683,21 @@ export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
     }
     if (!rows.length) return { data: null, error: null };
 
+    // Tenant-linked insert check: every referenced parent must belong to the
+    // caller's clinic before any statement is sent to MySQL.
+    if (this.ctx && this.ctx.role !== "super_admin") {
+      const rules = LINK_RULES[this.table] || [];
+      if (rules.length) {
+        for (const row of rows) {
+          for (const rule of rules) {
+            if (row[rule.column] === undefined) continue; // nullable / defaulted
+            const ok = await parentAllowsWrite(rule, row[rule.column], this.ctx);
+            if (!ok) return { data: null, error: TENANT_ERROR };
+          }
+        }
+      }
+    }
+
     const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
     const placeholders = rows
       .map(() => `(${columns.map(() => "?").join(", ")})`)
@@ -597,6 +737,15 @@ export class QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
     const row = await this.prepareRow(meta, this.payload, false);
     if (meta.has("updated_at") && row.updated_at === undefined) {
       row.updated_at = new Date().toISOString().slice(0, 23).replace("T", " ");
+    }
+    // A tenant-linked column must never be rewritten to point at another
+    // clinic's parent row.
+    if (this.ctx && this.ctx.role !== "super_admin") {
+      for (const rule of LINK_RULES[this.table] || []) {
+        if (row[rule.column] === undefined) continue;
+        const ok = await parentAllowsWrite(rule, row[rule.column], this.ctx);
+        if (!ok) return { data: null, error: TENANT_ERROR };
+      }
     }
     const columns = Object.keys(row);
     if (!columns.length) return { data: null, error: null };
@@ -677,5 +826,14 @@ export async function createClient(): Promise<DocCareClient> {
 
 /** Unscoped client for cron jobs and server-side jobs (service role equivalent). */
 export function createAdminClient(): DocCareClient {
-  return makeClient(null);
+  return makeClient(ADMIN_CONTEXT);
 }
+
+const ADMIN_CONTEXT: SessionUser = {
+  id: "service-role",
+  email: "service@doccare.internal",
+  role: "super_admin",
+  clinicId: null,
+  fullName: null,
+  emailConfirmed: true,
+};

@@ -14,7 +14,7 @@ itself, and the schema lives in `db/mysql/`.
 | Production domain | https://doccare.endodocs.in |
 | Database | `u524511954_doccare` on `srv2124.hstgr.io:3306` (MariaDB 11.8) |
 | App connection | `127.0.0.1:3306` from the Hostinger server — never `localhost` (it can resolve to IPv6 and is not always granted) |
-| Schema files | `db/mysql/001_schema.sql`, `002_auth.sql`, `003_files.sql` |
+| Schema files | `db/mysql/001_schema.sql`, `002_auth.sql`, `003_files.sql`, `004_defaults.sql` |
 | Git | `github.com/drajeevreddy/doccare`, branch `main` (deploys from Git) |
 | Cron | `/api/cron/process-reminders` daily 09:00, `/api/cron/keep-alive` every 3 days (Hostinger cron jobs, `Authorization: Bearer $CRON_SECRET`) |
 
@@ -55,7 +55,8 @@ requires a new build/deploy.
 ## 3. Database schema
 
 `db/mysql/` is applied in filename order. It is a forward-only, idempotent-ish
-set (`CREATE TABLE IF NOT EXISTS` / `ON DUPLICATE KEY`):
+set (`CREATE TABLE IF NOT EXISTS` / idempotent `ALTER ... MODIFY` / `ON
+DUPLICATE KEY`):
 
 ```bash
 mysql --protocol=tcp -h <hostname> -u u524511954_doccare -p u524511954_doccare \
@@ -75,6 +76,9 @@ What it contains:
 - **`003_files.sql`** — `files`, which stores patient document bytes. This
   replaces the Supabase Storage bucket: one database to back up covers both the
   rows and the files.
+- **`004_defaults.sql`** — restores the server-side defaults Postgres applied
+  (`created_at`/`updated_at` timestamps, date columns defaulting to today, and
+  the generated `CON-…`/`LAB-…` reference ids). Safe to re-run.
 
 ### Row scoping without RLS
 

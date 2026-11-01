@@ -9,8 +9,8 @@ CREATE TABLE IF NOT EXISTS `activity_logs` (
   `action` TEXT NOT NULL,
   `resource_type` TEXT NOT NULL,
   `resource_id` TEXT,
-  `details` JSON DEFAULT '{}',
-  `created_at` DATETIME(6),
+  `details` JSON DEFAULT ('{}'),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `clinic_id` CHAR(36),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -29,8 +29,8 @@ CREATE TABLE IF NOT EXISTS `appointments` (
   `type` TEXT,
   `notes` TEXT,
   `created_by` CHAR(36),
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `patient_name` TEXT,
   `doctor_name` TEXT,
   `appointment_time` TEXT,
@@ -47,8 +47,8 @@ CREATE TABLE IF NOT EXISTS `audit_logs` (
   `resource_id` CHAR(36),
   `old_values` JSON,
   `new_values` JSON,
-  `metadata` JSON DEFAULT '{}',
-  `created_at` DATETIME(6) NOT NULL,
+  `metadata` JSON DEFAULT ('{}'),
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -60,19 +60,19 @@ CREATE TABLE IF NOT EXISTS `auto_reminder_config` (
   `second_reminder_hours` INT DEFAULT 1,
   `window_start_hour` INT DEFAULT 9,
   `window_end_hour` INT DEFAULT 20,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `clinic_id` CHAR(36),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `auto_reminder_logs` (
   `id` CHAR(36) NOT NULL,
-  `processed_at` DATETIME(6),
+  `processed_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `reminders_queued` INT DEFAULT 0,
   `reminders_sent` INT DEFAULT 0,
   `errors` INT DEFAULT 0,
-  `details` JSON DEFAULT '{}',
+  `details` JSON DEFAULT ('{}'),
   `clinic_id` CHAR(36),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS `auto_reminder_logs` (
 CREATE TABLE IF NOT EXISTS `blood_sugar_logs` (
   `id` CHAR(36) NOT NULL,
   `patient_id` CHAR(36),
-  `recorded_at` DATETIME(6) NOT NULL,
+  `recorded_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `value` DECIMAL(5,1) NOT NULL,
   `type` TEXT,
   `notes` TEXT,
@@ -98,14 +98,14 @@ CREATE TABLE IF NOT EXISTS `clinic_settings` (
   `city` TEXT,
   `state` TEXT,
   `zip_code` TEXT,
-  `working_hours` JSON DEFAULT '{}',
+  `working_hours` JSON DEFAULT ('{}'),
   `gst_percentage` DECIMAL(5,2) DEFAULT 0,
   `consultation_fee` DECIMAL(10,2) DEFAULT 0,
   `followup_fee` DECIMAL(10,2) DEFAULT 0,
   `currency` TEXT DEFAULT 'INR',
   `appointment_duration` INT DEFAULT 30,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `nvidia_api_key` TEXT,
   `clinic_id` CHAR(36),
   `tagline` TEXT,
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS `clinic_staff` (
   `user_id` CHAR(36),
   `role` VARCHAR(191) NOT NULL,
   `is_primary` TINYINT(1) DEFAULT 0,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `clinic_staff_clinic_id_user_id_key` (`clinic_id`, `user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -139,29 +139,29 @@ CREATE TABLE IF NOT EXISTS `clinics` (
   `email` TEXT,
   `license_number` TEXT,
   `is_active` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `consultations` (
   `id` CHAR(36) NOT NULL,
-  `consultation_id` VARCHAR(191) NOT NULL,
+  `consultation_id` VARCHAR(191) NOT NULL DEFAULT (CONCAT('CON-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', LPAD(FLOOR(RAND() * 10000), 4, '0'))),
   `appointment_id` CHAR(36),
   `patient_id` CHAR(36) NOT NULL,
   `doctor_id` CHAR(36) NOT NULL,
-  `consultation_date` DATE NOT NULL,
+  `consultation_date` DATE NOT NULL DEFAULT (CURRENT_DATE),
   `subjective` TEXT,
   `objective` TEXT,
   `assessment` TEXT,
   `plan` TEXT,
-  `vital_signs` JSON DEFAULT '{}',
-  `diagnosis` JSON DEFAULT '[]',
+  `vital_signs` JSON DEFAULT ('{}'),
+  `diagnosis` JSON DEFAULT ('[]'),
   `treatment_plan` TEXT,
   `follow_up_date` DATE,
   `notes` TEXT,
-  `created_at` DATETIME(6) NOT NULL,
-  `updated_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `consultations_consultation_id_key` (`consultation_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -176,9 +176,9 @@ CREATE TABLE IF NOT EXISTS `diabetes_assessments` (
   `egfr` DECIMAL(5,1),
   `ascvd_risk` DECIMAL(5,2),
   `bmi` DECIMAL(4,1),
-  `assessment_date` DATE,
+  `assessment_date` DATE DEFAULT (CURRENT_DATE),
   `notes` TEXT,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -186,14 +186,14 @@ CREATE TABLE IF NOT EXISTS `diabetes_records` (
   `id` CHAR(36) NOT NULL,
   `patient_id` CHAR(36) NOT NULL,
   `record_type` VARCHAR(191) NOT NULL,
-  `recorded_at` DATE NOT NULL,
+  `recorded_at` DATE NOT NULL DEFAULT (CURRENT_DATE),
   `value` DECIMAL(10,2) NOT NULL,
   `unit` TEXT,
   `notes` TEXT,
   `recorded_by` CHAR(36),
-  `context` JSON DEFAULT '{}',
-  `created_at` DATETIME(6) NOT NULL,
-  `updated_at` DATETIME(6) NOT NULL,
+  `context` JSON DEFAULT ('{}'),
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `diabetes_records_record_type_check` CHECK ((`record_type` IN ('glucose_fasting', 'glucose_postprandial', 'glucose_random', 'hba1c', 'weight', 'bmi', 'blood_pressure', 'egfr', 'ascvd_risk', 'bmi')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -205,8 +205,8 @@ CREATE TABLE IF NOT EXISTS `doctor_availability` (
   `start_time` TIME NOT NULL DEFAULT '09:00:00',
   `end_time` TIME NOT NULL DEFAULT '17:00:00',
   `is_available` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `doctor_availability_doctor_id_day_of_week_key` (`doctor_id`, `day_of_week`),
   CONSTRAINT `doctor_availability_day_of_week_check` CHECK ((`day_of_week` IN ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')))
@@ -219,8 +219,8 @@ CREATE TABLE IF NOT EXISTS `doctors` (
   `phone` TEXT,
   `email` TEXT,
   `status` TEXT DEFAULT 'active',
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `clinic_id` CHAR(36) NOT NULL,
   PRIMARY KEY (`id`),
   CONSTRAINT `doctors_status_check` CHECK ((`status` IN ('active', 'inactive', 'on_leave')))
@@ -233,7 +233,7 @@ CREATE TABLE IF NOT EXISTS `hba1c_records` (
   `date` DATE NOT NULL,
   `lab_order_id` CHAR(36),
   `notes` TEXT,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -250,8 +250,8 @@ CREATE TABLE IF NOT EXISTS `inventory` (
   `location` TEXT,
   `reorder_level` INT DEFAULT 10,
   `created_by` CHAR(36),
-  `created_at` DATETIME(6) NOT NULL,
-  `updated_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `inventory_purchase_price_check` CHECK ((`purchase_price` >= 0)),
   CONSTRAINT `inventory_quantity_check` CHECK ((`quantity` >= 0)),
@@ -287,8 +287,8 @@ CREATE TABLE IF NOT EXISTS `invoices` (
   `payment_method` TEXT,
   `notes` TEXT,
   `created_by` CHAR(36),
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `date` DATE,
   `patient_name` TEXT,
   `status_text` TEXT DEFAULT 'pending',
@@ -306,8 +306,8 @@ CREATE TABLE IF NOT EXISTS `lab_orders` (
   `status` TEXT DEFAULT 'ordered',
   `priority` TEXT DEFAULT 'routine',
   `notes` TEXT,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `patient_name` TEXT,
   `test_name` TEXT,
   `doctor_name` TEXT,
@@ -322,21 +322,21 @@ CREATE TABLE IF NOT EXISTS `lab_orders` (
 
 CREATE TABLE IF NOT EXISTS `lab_reports` (
   `id` CHAR(36) NOT NULL,
-  `report_id` VARCHAR(191) NOT NULL,
+  `report_id` VARCHAR(191) NOT NULL DEFAULT (CONCAT('LAB-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', LPAD(FLOOR(RAND() * 10000), 4, '0'))),
   `test_id` CHAR(36) NOT NULL,
   `patient_id` CHAR(36) NOT NULL,
   `ordered_by` CHAR(36) NOT NULL,
   `reported_by` CHAR(36),
   `status` VARCHAR(32) NOT NULL DEFAULT 'ordered',
-  `results` JSON DEFAULT '{}',
+  `results` JSON DEFAULT ('{}'),
   `interpretation` TEXT,
   `comments` TEXT,
   `attachment_url` TEXT,
-  `ordered_at` DATETIME(6) NOT NULL,
+  `ordered_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `collected_at` DATETIME(6),
   `reported_at` DATETIME(6),
-  `created_at` DATETIME(6) NOT NULL,
-  `updated_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `lab_reports_report_id_key` (`report_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -352,7 +352,7 @@ CREATE TABLE IF NOT EXISTS `lab_results` (
   `notes` TEXT,
   `performed_by` CHAR(36),
   `verified_by` CHAR(36),
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -364,7 +364,7 @@ CREATE TABLE IF NOT EXISTS `lab_tests` (
   `instructions` TEXT,
   `price` DECIMAL(10,2) DEFAULT 0,
   `is_active` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `clinic_id` CHAR(36),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -382,8 +382,8 @@ CREATE TABLE IF NOT EXISTS `medicines` (
   `description` TEXT,
   `requires_prescription` TINYINT(1) DEFAULT 1,
   `is_active` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6) NOT NULL,
-  `updated_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `stock_quantity` INT DEFAULT 0,
   `reorder_level` INT DEFAULT 10,
   `selling_price` DECIMAL(10,2) DEFAULT 0,
@@ -399,10 +399,10 @@ CREATE TABLE IF NOT EXISTS `notifications` (
   `type` VARCHAR(32) NOT NULL DEFAULT 'info',
   `title` TEXT NOT NULL,
   `message` TEXT NOT NULL,
-  `data` JSON DEFAULT '{}',
+  `data` JSON DEFAULT ('{}'),
   `is_read` TINYINT(1) DEFAULT 0,
   `read_at` DATETIME(6),
-  `created_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -413,7 +413,7 @@ CREATE TABLE IF NOT EXISTS `patient_allergies` (
   `severity` TEXT,
   `reaction` TEXT,
   `notes` TEXT,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `patient_allergies_severity_check` CHECK ((`severity` IN ('mild', 'moderate', 'severe')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -431,8 +431,8 @@ CREATE TABLE IF NOT EXISTS `patient_documents` (
   `uploaded_by` CHAR(36),
   `is_shared` TINYINT(1) DEFAULT 0,
   `shared_with_patient` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `patient_documents_category_check` CHECK ((`category` IN ('report', 'prescription', 'lab_result', 'imaging', 'consent', 'identification', 'insurance', 'other')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -444,7 +444,7 @@ CREATE TABLE IF NOT EXISTS `patient_medical_history` (
   `diagnosis_date` DATE,
   `is_chronic` TINYINT(1) DEFAULT 0,
   `notes` TEXT,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -455,8 +455,8 @@ CREATE TABLE IF NOT EXISTS `patient_notification_prefs` (
   `sms_notifications` TINYINT(1) DEFAULT 1,
   `reminder_hours_before` INT DEFAULT 24,
   `second_reminder_hours` INT DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `patient_notification_prefs_patient_id_key` (`patient_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -467,10 +467,10 @@ CREATE TABLE IF NOT EXISTS `patient_timeline` (
   `event_type` TEXT,
   `title` TEXT NOT NULL,
   `description` TEXT,
-  `event_date` DATETIME(6),
+  `event_date` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `created_by` CHAR(36),
-  `metadata` JSON DEFAULT '{}',
-  `created_at` DATETIME(6),
+  `metadata` JSON DEFAULT ('{}'),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `patient_timeline_event_type_check` CHECK ((`event_type` IN ('appointment', 'lab_report', 'prescription', 'admission', 'note', 'billing', 'vaccination')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -499,8 +499,8 @@ CREATE TABLE IF NOT EXISTS `patients` (
   `insurance_group` TEXT,
   `consent_form_signed` TINYINT(1) DEFAULT 0,
   `is_active` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `diagnosis` TEXT,
   `last_visit` DATE,
   `status` TEXT DEFAULT 'active',
@@ -518,7 +518,7 @@ CREATE TABLE IF NOT EXISTS `payments` (
   `reference_number` TEXT,
   `notes` TEXT,
   `received_by` CHAR(36),
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `payments_payment_method_check` CHECK ((`payment_method` IN ('cash', 'card', 'upi', 'insurance', 'bank_transfer')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -528,7 +528,7 @@ CREATE TABLE IF NOT EXISTS `permissions` (
   `role_id` CHAR(36),
   `module` VARCHAR(191) NOT NULL,
   `action` VARCHAR(191) NOT NULL,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `permissions_role_id_module_action_key` (`role_id`, `module`, `action`),
   CONSTRAINT `permissions_action_check` CHECK ((`action` IN ('create', 'read', 'update', 'delete', 'all')))
@@ -557,8 +557,8 @@ CREATE TABLE IF NOT EXISTS `prescriptions` (
   `diagnosis` TEXT,
   `notes` TEXT,
   `is_active` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `patient_name` TEXT,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -571,8 +571,8 @@ CREATE TABLE IF NOT EXISTS `profiles` (
   `avatar_url` TEXT,
   `phone` TEXT,
   `is_active` TINYINT(1) DEFAULT 1,
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -586,12 +586,12 @@ CREATE TABLE IF NOT EXISTS `queue` (
   `token_number` INT NOT NULL,
   `called_at` DATETIME(6),
   `completed_at` DATETIME(6),
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `patient_name` TEXT,
   `doctor_name` TEXT,
   `token` TEXT,
   `is_walk_in` TINYINT(1) DEFAULT 0,
-  `queue_date` DATE NOT NULL,
+  `queue_date` DATE NOT NULL DEFAULT (CURRENT_DATE),
   PRIMARY KEY (`id`),
   CONSTRAINT `queue_priority_check` CHECK ((`priority` IN ('normal', 'urgent', 'emergency'))),
   CONSTRAINT `queue_status_check` CHECK ((`status` IN ('waiting', 'called', 'in_consultation', 'completed', 'skipped', 'checked_in')))
@@ -601,7 +601,7 @@ CREATE TABLE IF NOT EXISTS `roles` (
   `id` CHAR(36) NOT NULL,
   `name` VARCHAR(191) NOT NULL,
   `description` TEXT,
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `roles_name_key` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -615,7 +615,7 @@ CREATE TABLE IF NOT EXISTS `scheduled_reminders` (
   `first_reminder_sent_at` DATETIME(6),
   `second_reminder_sent_at` DATETIME(6),
   `status` VARCHAR(191) DEFAULT 'pending',
-  `created_at` DATETIME(6),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -630,9 +630,9 @@ CREATE TABLE IF NOT EXISTS `soap_notes` (
   `plan` TEXT,
   `diagnosis` TEXT,
   `icd_codes` TEXT,
-  `vitals` JSON DEFAULT '{}',
-  `created_at` DATETIME(6),
-  `updated_at` DATETIME(6),
+  `vitals` JSON DEFAULT ('{}'),
+  `created_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
   `status` VARCHAR(191) NOT NULL DEFAULT 'draft',
   PRIMARY KEY (`id`),
   CONSTRAINT `soap_notes_status_check` CHECK ((`status` IN ('draft', 'completed')))

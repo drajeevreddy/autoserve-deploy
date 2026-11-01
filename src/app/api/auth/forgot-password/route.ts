@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
 import { createPasswordResetToken } from "@/lib/db/session";
 import { isEmailConfigured, sendEmail } from "@/lib/email";
+import { clientIp, rateLimitReached } from "@/lib/rate-limit";
 
 /**
  * Start a password reset. Always answers 200 so the endpoint cannot be used to
  * discover which email addresses have accounts.
  */
 export async function POST(request: Request) {
+  if (rateLimitReached(`forgot:${clientIp(request)}`, 5, 60 * 60 * 1000)) {
+    // Same shape as success so the limiter cannot be used to probe either.
+    return NextResponse.json({ ok: true });
+  }
+
   const body = await request.json().catch(() => null);
   const email = String(body?.email || "").trim().toLowerCase();
   if (!email) return NextResponse.json({ error: "Email is required" }, { status: 400 });

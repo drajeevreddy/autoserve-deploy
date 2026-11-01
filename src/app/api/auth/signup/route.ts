@@ -2,12 +2,17 @@ import { NextResponse } from "next/server";
 import { createUserAccount } from "@/lib/db/session";
 import { q } from "@/lib/db/pool";
 import { passwordProblems } from "@/lib/password";
+import { clientIp, rateLimitReached } from "@/lib/rate-limit";
 
 const ALLOWED_ROLES = ["doctor", "nurse", "receptionist", "pharmacist", "lab_technician", "accountant"];
 
 export async function POST(request: Request) {
   if (process.env.NEXT_PUBLIC_ALLOW_PUBLIC_SIGNUP === "false") {
     return NextResponse.json({ error: "Public signup is disabled" }, { status: 403 });
+  }
+
+  if (rateLimitReached(`signup:${clientIp(request)}`, 5, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429 });
   }
 
   const body = await request.json().catch(() => null);

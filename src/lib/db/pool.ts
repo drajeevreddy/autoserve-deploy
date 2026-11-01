@@ -76,9 +76,16 @@ export type DbError = { message: string; code: string; details: string | null };
 
 export function toDbError(e: unknown): DbError {
   const err = e as any;
+  const code = err?.code || "DB_ERROR";
+  // Normalize MariaDB driver codes to the Postgres codes the application logic
+  // branches on (duplicate-key retries in queue/soap_notes use "23505").
+  let normalized = code;
+  if (code === "ER_DUP_ENTRY" || err?.errno === 1062) normalized = "23505";
+  else if (code === "ER_NO_REFERENCED_ROW" || code === "ER_NO_REFERENCED_ROW_2" || err?.errno === 1452) normalized = "23503";
+  else if (err?.errno === 1451) normalized = "23503";
   return {
     message: err?.sqlMessage || err?.message || "Database error",
-    code: err?.code || "DB_ERROR",
+    code: normalized,
     details: err?.sql || null,
   };
 }
