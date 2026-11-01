@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Manrope, Bodoni_Moda } from "next/font/google";
+import { Manrope, Sora } from "next/font/google";
 import { Toaster } from "sonner";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
@@ -11,14 +11,13 @@ const manrope = Manrope({
   display: "swap",
 });
 
-// Bodoni Moda: high-contrast modern serif. Distinctive, editorial, and
-// deliberately not one of the AI-default display faces (Fraunces, Playfair,
-// Cormorant, Instrument Serif, etc.). Used for the clinic letterhead feel.
-const bodoniModa = Bodoni_Moda({
+// Sora: geometric sans with a slightly technical, product-forward character.
+// Not one of the AI-default display faces (Fraunces, Playfair, Cormorant,
+// Instrument Serif, Space Grotesk, etc.). Pairs cleanly with Manrope body.
+const sora = Sora({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800", "900"],
-  style: ["normal", "italic"],
-  variable: "--font-bodoni-moda",
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-sora",
   display: "swap",
 });
 
@@ -78,7 +77,7 @@ export default function RootLayout({
   return (
     <html
       lang="en-IN"
-      className={`${manrope.variable} ${bodoniModa.variable}`}
+      className={`${manrope.variable} ${sora.variable}`}
       suppressHydrationWarning
     >
       <head>
