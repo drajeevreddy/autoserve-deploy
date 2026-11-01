@@ -11,7 +11,7 @@ const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://integrate.api.nvidia.com",
+  "connect-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -20,8 +20,10 @@ const CSP = [
 
 const nextConfig: NextConfig = {
   images: {
-    // Was `hostname: "**"`, which lets the image optimizer fetch from any host.
-    remotePatterns: [{ protocol: "https", hostname: "*.supabase.co" }],
+    // Documents are self-hosted under /api/documents/*, so no remote image
+    // hosts are permitted. Was `hostname: "**"` then `*.supabase.co` — both
+    // removed: the image optimizer should not fetch from origins we do not own.
+    remotePatterns: [],
   },
   experimental: {
     serverActions: {
