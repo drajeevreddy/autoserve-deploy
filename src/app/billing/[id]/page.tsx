@@ -511,7 +511,7 @@ export default function InvoiceDetailPage() {
           <div className="flex flex-col items-center gap-3 py-2">
             {qr ? (
               <div
-                className="h-[220px] w-[220px] rounded-xl border border-border bg-white p-2"
+                className="inv-qr-dialog h-[220px] w-[220px] rounded-xl border border-border bg-white p-2"
                 dangerouslySetInnerHTML={{ __html: qr }}
               />
             ) : (
