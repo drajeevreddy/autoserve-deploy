@@ -36,13 +36,6 @@ export function middleware(request: NextRequest) {
   const signedIn = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
   const { pathname } = request.nextUrl;
 
-  // Root: signed-in users go to the dashboard; everyone else sees the landing page.
-  if (pathname === "/" && signedIn) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/dashboard";
-    return NextResponse.redirect(url);
-  }
-
   // Signed-in users have no business on the auth screens.
   if (signedIn && pathname.startsWith("/auth") && !pathname.startsWith("/auth/callback")) {
     const url = request.nextUrl.clone();

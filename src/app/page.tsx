@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { getSessionUser } from "@/lib/db/session";
 import Link from "next/link";
 import { HeartPulse, Calendar, Users, Pill, FlaskConical, Receipt, ArrowRight, Shield, Clock, Sparkles, CheckCircle2 } from "lucide-react";
 
@@ -41,7 +43,10 @@ const stats = [
   { value: "24 / 7", label: "patient portal access" },
 ];
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  const user = await getSessionUser();
+  if (user) redirect("/dashboard");
+
   return (
     <div className="min-h-screen bg-[#FAFAF7] text-primary antialiased selection:bg-accent/20 selection:text-primary">
       {/* ── Nav ─────────────────────────────────────────── */}
@@ -75,7 +80,6 @@ export default function LandingPage() {
 
       {/* ── Hero ────────────────────────────────────────── */}
       <section className="relative overflow-hidden">
-        {/* Ambient gradient */}
         <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
           <div className="absolute -top-40 left-1/2 h-[600px] w-[900px] -translate-x-1/2 rounded-full bg-gradient-to-br from-accent/15 via-emerald-200/20 to-transparent blur-3xl" />
           <div className="absolute bottom-0 right-0 h-[400px] w-[400px] rounded-full bg-gradient-to-tl from-amber-100/40 to-transparent blur-3xl" />
@@ -122,7 +126,6 @@ export default function LandingPage() {
             </p>
           </div>
 
-          {/* Hero visual */}
           <div className="relative mx-auto mt-20 max-w-5xl">
             <div className="rounded-2xl border border-border/80 bg-surface shadow-2xl overflow-hidden">
               <div className="flex items-center gap-2 border-b border-border/60 bg-[#FAFAF7] px-5 py-3">
@@ -166,7 +169,6 @@ export default function LandingPage() {
               </div>
             </div>
 
-            {/* Floating accent */}
             <div className="pointer-events-none absolute -bottom-6 -right-6 hidden rounded-2xl border border-border bg-surface px-5 py-4 shadow-xl sm:block">
               <div className="flex items-center gap-3">
                 <span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
@@ -182,7 +184,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Stats strip ─────────────────────────────────── */}
       <section className="border-y border-border/60 bg-surface">
         <div className="mx-auto grid max-w-7xl grid-cols-2 gap-8 px-6 py-12 sm:grid-cols-4">
           {stats.map((s) => (
@@ -194,7 +195,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Features ─────────────────────────────────────── */}
       <section id="features" className="mx-auto max-w-7xl px-6 py-24 sm:py-32">
         <div className="mx-auto max-w-2xl text-center">
           <h2 className="font-display text-4xl tracking-tight sm:text-5xl">
@@ -223,7 +223,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── How it works ────────────────────────────────── */}
       <section id="how" className="bg-primary text-white">
         <div className="mx-auto max-w-7xl px-6 py-24 sm:py-32">
           <div className="grid gap-12 lg:grid-cols-2 lg:gap-20">
@@ -257,7 +256,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Security ─────────────────────────────────────── */}
       <section id="security" className="mx-auto max-w-7xl px-6 py-24 sm:py-32">
         <div className="grid gap-12 lg:grid-cols-2 lg:gap-20">
           <div>
@@ -291,7 +289,7 @@ export default function LandingPage() {
             <div className="relative w-full max-w-sm">
               <div className="rounded-2xl border border-border bg-surface p-8 shadow-xl">
                 <div className="flex items-center gap-3">
-                  <Clock className="h-5 w-5 text-accent" />
+                  <Clock className="h-4 w-4 text-accent" />
                   <p className="text-sm font-semibold">Always on, always fast</p>
                 </div>
                 <p className="mt-3 text-sm text-secondary">
@@ -308,7 +306,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── CTA ─────────────────────────────────────────── */}
       <section className="relative overflow-hidden bg-primary text-white">
         <div aria-hidden className="pointer-events-none absolute inset-0">
           <div className="absolute -top-20 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-accent/30 blur-3xl" />
@@ -338,7 +335,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Footer ──────────────────────────────────────── */}
       <footer className="border-t border-border/60">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-6 py-10 sm:flex-row">
           <div className="flex items-center gap-2.5">
